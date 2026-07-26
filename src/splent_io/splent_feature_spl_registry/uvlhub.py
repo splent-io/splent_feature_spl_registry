@@ -1,0 +1,257 @@
+"""The marketplace's client for UVLHub.
+
+This module is the ONLY place in the workspace that reads UVLHUB_API_KEY on the
+server side. Developers never hold a UVLHub key and never learn UVLHub is
+involved: they authenticate to the marketplace with a splent token, and the
+marketplace relays with its own single key.
+
+The call shape is lifted from ``splent_cli/commands/spl/spl_publish.py``
+(``_api_upload``, ``_api_publish``, ``_api_new_version``, ``_api_lookup_doi``
+and the byte for byte verification) so the two codebases read alike. The one
+change that matters is the error model.
+
+The CLI raised a single ClickException for everything. Here a failure is split
+in two, because the caller has to write down which one happened:
+
+``UvlhubRejected``
+    UVLHub answered, and the answer was a refusal. Nothing was minted. Safe to
+    retry once the cause is fixed.
+
+``UvlhubUnavailable``
+    No answer, a timeout, or a body that could not be read. If this comes back
+    from the publish step, a DOI MAY have been minted and there is no way to
+    tell from here. Never presented to a developer as safe to retry.
+
+The key never appears in an exception message, a log line or a response body:
+everything that leaves this module is either a UVLHub message or one written
+here.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+
+import requests
+from flask import current_app
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_BASE_URL = "https://www.uvlhub.io"
+DEFAULT_TIMEOUT = 60
+# UVLHub's own cap on a UVL payload (app/features/dataset/routes.py,
+# UVL_MAX_BYTES). Mirrored so the marketplace refuses locally exactly what the
+# other side would refuse remotely.
+UVL_MAX_BYTES = 1 * 1024 * 1024
+
+
+class UvlhubError(Exception):
+    """Base for every failure of the relay."""
+
+
+class UvlhubNotConfigured(UvlhubError):
+    """No API key is configured, so the marketplace cannot publish at all."""
+
+
+class UvlhubRejected(UvlhubError):
+    """UVLHub answered with a refusal. Determinate: nothing was minted."""
+
+    def __init__(self, message: str, status_code: int | None = None):
+        self.status_code = status_code
+        super().__init__(message)
+
+
+class UvlhubUnavailable(UvlhubError):
+    """UVLHub could not be reached or answered something unreadable.
+
+    Indeterminate. If raised by publish() or new_version(), the caller must
+    assume a DOI may exist.
+    """
+
+
+def base_url() -> str:
+    """The UVLHub instance this marketplace publishes to."""
+    configured = (
+        current_app.config.get("UVLHUB_URL") or os.getenv("UVLHUB_URL") or ""
+    ).strip()
+    return (configured or DEFAULT_BASE_URL).rstrip("/")
+
+
+def api_key() -> str:
+    """The marketplace's UVLHub key.
+
+    Read from the environment at call time and deliberately NOT copied into
+    app.config: the config mapping is dumped by `splent product:config`, by the
+    settings screens and by Flask's own debug pages, and a permanent publishing
+    credential has no business being in any of them.
+    """
+    return (os.getenv("UVLHUB_API_KEY") or "").strip()
+
+
+def is_configured() -> bool:
+    return bool(api_key())
+
+
+def timeout() -> int:
+    return int(current_app.config.get("SPL_REGISTRY_UVLHUB_TIMEOUT", DEFAULT_TIMEOUT))
+
+
+def _headers() -> dict:
+    key = api_key()
+    if not key:
+        raise UvlhubNotConfigured(
+            "This marketplace has no UVLHub credentials configured."
+        )
+    # UVLHub authenticates with X-API-Key, not a Bearer token.
+    return {"X-API-Key": key}
+
+
+def _server_message(response) -> str:
+    """The human readable part of a UVLHub error response."""
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        for key in ("error", "message", "detail"):
+            if data.get(key):
+                return str(data[key])[:500]
+    text = (getattr(response, "text", "") or "").strip()
+    return text[:300] if text else f"HTTP {response.status_code}"
+
+
+def _check_response(response, action: str) -> dict:
+    """Return the JSON body, or raise the right kind of failure.
+
+    A non 2xx is a refusal UVLHub decided on, so it is determinate. A 2xx whose
+    body cannot be read is NOT: the work may well have been done, and only the
+    report of it was lost.
+    """
+    if response.status_code not in (200, 201):
+        raise UvlhubRejected(
+            f"UVLHub rejected the {action}: {_server_message(response)}",
+            response.status_code,
+        )
+    try:
+        data = response.json()
+    except ValueError:
+        raise UvlhubUnavailable(
+            f"UVLHub answered the {action} with something that is not JSON."
+        )
+    if not isinstance(data, dict):
+        raise UvlhubUnavailable(f"UVLHub answered the {action} unexpectedly.")
+    return data
+
+
+def _request(method: str, path: str, action: str, **kwargs) -> dict:
+    url = f"{base_url()}{path}"
+    try:
+        response = requests.request(
+            method, url, headers=_headers(), timeout=timeout(), **kwargs
+        )
+    except requests.RequestException as exc:
+        # No answer at all. The request may still have been executed on the
+        # other side, which is exactly why the caller has to have written the
+        # release row down first.
+        raise UvlhubUnavailable(f"Could not reach UVLHub: {exc}") from exc
+    return _check_response(response, action)
+
+
+# ── The four calls the relay makes ────────────────────────────────────
+
+
+def upload(
+    uvl_bytes: bytes,
+    filename: str,
+    title: str,
+    description: str,
+    authors: list[dict] | None = None,
+) -> dict:
+    """POST /api/v1/datasets/upload — create a draft dataset holding the UVL.
+
+    ``authors`` is UVLHub's optional credit list. It is how the marketplace
+    publishes with its own key while the dataset is attributed to the real
+    developer, and it is built server side from the publisher's profile,
+    never from a request field.
+    """
+    import json
+
+    data = {"title": title, "description": description}
+    if authors:
+        data["authors"] = json.dumps(authors)
+    return _request(
+        "POST",
+        "/api/v1/datasets/upload",
+        "upload",
+        data=data,
+        files={"uvl_file": (filename, uvl_bytes)},
+    )
+
+
+def publish(dataset_id) -> dict:
+    """POST /api/v1/datasets/<id>/publish — mints the DOI. IRREVERSIBLE."""
+    return _request("POST", f"/api/v1/datasets/{dataset_id}/publish", "publish")
+
+
+def new_version(dataset_id, uvl_bytes: bytes, filename: str) -> dict:
+    """POST /api/v1/datasets/<id>/new-version — mints a DOI. IRREVERSIBLE."""
+    return _request(
+        "POST",
+        f"/api/v1/datasets/{dataset_id}/new-version",
+        "new version",
+        files={"file": (filename, uvl_bytes)},
+    )
+
+
+def lookup_doi(doi: str) -> dict:
+    """GET /api/v1/datasets/doi/<doi> — resolve a DOI to its dataset."""
+    return _request("GET", f"/api/v1/datasets/doi/{doi}", "DOI lookup")
+
+
+# ── Reading the answer ────────────────────────────────────────────────
+
+
+def pick_remote_file(files, local_name: str) -> tuple[str, str | None]:
+    """(name, raw_url) of the real remote file in UVLHub's files list.
+
+    UVLHub may rename the upload (secure_filename, collision suffixes), so the
+    name the server reports is the one the registry has to point at, not the
+    one that was sent.
+    """
+    if not isinstance(files, list) or not files:
+        raise UvlhubUnavailable("UVLHub did not report the published files.")
+    entries = [f for f in files if isinstance(f, dict) and f.get("name")]
+    if not entries:
+        raise UvlhubUnavailable("UVLHub did not report the published file name.")
+    chosen = next(
+        (f for f in entries if f["name"] == local_name),
+        next((f for f in entries if str(f["name"]).endswith(".uvl")), entries[0]),
+    )
+    raw_url = chosen.get("raw_url")
+    return str(chosen["name"]), raw_url if isinstance(raw_url, str) else None
+
+
+def raw_url_for(mirror: str, doi: str, filename: str) -> str:
+    """The public download URL of a published file, built from the pointer."""
+    host = (mirror or "uvlhub.io").strip().rstrip("/")
+    if not host.startswith(("http://", "https://")):
+        host = f"https://{host}"
+    return f"{host}/doi/{doi}/files/raw/{filename}/"
+
+
+def fetch_published(url: str) -> bytes:
+    """Download a published raw file for verification.
+
+    Unauthenticated on purpose: this checks what the WORLD can see behind the
+    DOI, which is the only thing worth verifying. Redirects are followed
+    because a DOI mapping may bounce to the versioned dataset.
+    """
+    try:
+        response = requests.get(url, timeout=timeout(), allow_redirects=True)
+    except requests.RequestException as exc:
+        raise UvlhubUnavailable(f"The verification download failed: {exc}") from exc
+    if response.status_code != 200:
+        raise UvlhubUnavailable(
+            f"UVLHub answered {response.status_code} for the published file."
+        )
+    return response.content

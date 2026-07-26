@@ -1,0 +1,291 @@
+"""The registry of software product lines.
+
+This is what splent_catalog used to be: which SPLs exist, who owns each one,
+and where its published UVL model lives. The registry stores a POINTER to the
+model (mirror, DOI, file name) and never the UVL content itself, so the
+permanent record stays with UVLHub and this database keeps only the index.
+
+Two tables, with two different lifetimes:
+
+``Spl``
+    Mutable. One row per product line, carrying the current pointer.
+
+``SplRelease``
+    Append only. One row per publication attempt, written BEFORE the
+    irreversible call to UVLHub and settled afterwards. It is the only place
+    that can answer "did a DOI get minted for these bytes", which is the whole
+    reason it is written first.
+"""
+
+from datetime import datetime, timedelta, timezone
+
+from splent_framework.db import db
+
+# ── Release states ────────────────────────────────────────────────────
+# A release is reserved before UVLHub is called and settled after. The three
+# terminal states are deliberately distinct: only FAILED is safe to retry.
+
+# Row written, UVLHub not called yet or the call is still in flight. A row left
+# in this state means the process died mid publication, so the outcome is
+# unknown until someone looks.
+RELEASE_RESERVED = "reserved"
+# UVLHub minted a DOI and it is recorded here.
+RELEASE_PUBLISHED = "published"
+# UVLHub answered with a refusal. Nothing was minted, so the same bytes may be
+# sent again once the cause is fixed.
+RELEASE_FAILED = "failed"
+# UVLHub could not be reached, timed out, or answered something unreadable
+# after the irreversible call started. A DOI may or may not exist. Retrying
+# blindly could mint a second permanent DOI for the same model, so it does not
+# happen automatically.
+RELEASE_UNKNOWN = "unknown"
+
+TERMINAL_STATES = (RELEASE_PUBLISHED, RELEASE_FAILED, RELEASE_UNKNOWN)
+
+# ── Verification outcomes ─────────────────────────────────────────────
+# After publishing, the raw file is downloaded from UVLHub and compared with
+# what was sent, exactly as `splent spl:publish` did.
+
+VERIFICATION_PENDING = "pending"
+# The bytes served by UVLHub are identical to the bytes received here.
+VERIFICATION_MATCH = "match"
+# UVLHub serves something else. The DOI exists and is recorded, but the content
+# behind it is not what the developer sent.
+VERIFICATION_MISMATCH = "mismatch"
+# The download failed. Says nothing about the content either way.
+VERIFICATION_UNKNOWN = "unknown"
+# Row imported from splent_catalog's metadata.toml, published before this
+# registry existed. Never claims the content was checked.
+VERIFICATION_IMPORTED = "imported"
+
+# ── SPL states ────────────────────────────────────────────────────────
+
+# Registered, no DOI yet.
+SPL_DRAFT = "draft"
+# At least one release carries a DOI.
+SPL_PUBLISHED = "published"
+# An administrator stopped this line from accepting releases.
+SPL_BLOCKED = "blocked"
+
+# An SPL name is also the UVL root feature name and a directory name, so it is
+# restricted to what is safe in all three places.
+MAX_NAME_LENGTH = 100
+DEFAULT_MIRROR = "uvlhub.io"
+
+
+def utcnow() -> datetime:
+    """Timezone aware now, so every comparison in this feature is in UTC."""
+    return datetime.now(timezone.utc)
+
+
+def as_utc(value):
+    """Reattach UTC to a value read back from the database.
+
+    MySQL DATETIME columns carry no offset, so a timestamp written as aware
+    comes back naive. Comparing that against an aware now() raises TypeError,
+    which is why every read of a stored timestamp goes through here.
+    """
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def window_start(hours: int) -> datetime:
+    """The naive UTC lower bound of a rolling window, for SQL comparison.
+
+    Quota counts run in SQL against DATETIME columns holding naive UTC, so the
+    bound handed to the query has to be naive too.
+    """
+    return (utcnow() - timedelta(hours=hours)).replace(tzinfo=None)
+
+
+class Spl(db.Model):
+    """One software product line."""
+
+    __tablename__ = "spl"
+
+    id = db.Column(db.Integer, primary_key=True)
+
+    # Equal to the UVL root feature name. Unique across the marketplace, which
+    # is what makes /api/v1/spls/<name> unambiguous.
+    name = db.Column(
+        db.String(MAX_NAME_LENGTH), nullable=False, unique=True, index=True
+    )
+    description = db.Column(db.Text, nullable=False, default="")
+
+    # The developer allowed to publish releases. NULL means the line belongs to
+    # the marketplace itself (the lines imported from splent_catalog), and no
+    # developer can publish to it until an administrator assigns an owner.
+    owner_id = db.Column(
+        db.Integer, db.ForeignKey("user.id"), nullable=True, index=True
+    )
+
+    # The UVLHub dataset every release of this line versions. Written only from
+    # UVLHub's own response, NEVER from a request field: the marketplace key
+    # satisfies UVLHub's ownership check for every dataset it owns, so a client
+    # supplied id would let one developer push a version onto another's model.
+    uvlhub_dataset_id = db.Column(db.Integer, nullable=True)
+
+    # The pointer, one to one with the [spl.uvl] table of a metadata.toml.
+    uvl_mirror = db.Column(db.String(100), nullable=False, default=DEFAULT_MIRROR)
+    latest_doi = db.Column(db.String(128), nullable=False, default="")
+    latest_file = db.Column(db.String(255), nullable=False, default="")
+    latest_version = db.Column(db.Integer, nullable=False, default=0)
+
+    state = db.Column(db.String(20), nullable=False, default=SPL_DRAFT)
+
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)
+
+    # One directional on purpose: a backref would mean editing auth's User
+    # model, and shared features are never modified.
+    owner = db.relationship("User", foreign_keys=[owner_id])
+
+    releases = db.relationship(
+        "SplRelease",
+        back_populates="spl",
+        order_by="SplRelease.version.desc()",
+        cascade="all, delete-orphan",
+    )
+
+    @property
+    def is_published(self) -> bool:
+        return bool(self.latest_doi)
+
+    @property
+    def accepts_releases(self) -> bool:
+        return self.state != SPL_BLOCKED
+
+    def uvl_pointer(self) -> dict:
+        """The pointer in the exact shape metadata.toml's [spl.uvl] carries."""
+        return {
+            "mirror": self.uvl_mirror or DEFAULT_MIRROR,
+            "doi": self.latest_doi or "",
+            "file": self.latest_file or "",
+        }
+
+    def to_summary(self) -> dict:
+        """Everything a metadata.toml carried, plus the registry state.
+
+        This is what the splent CLI and the index builder read instead of
+        walking splent_catalog, so it has to be complete on its own.
+        """
+        return {
+            "name": self.name,
+            "description": self.description or "",
+            "uvl": self.uvl_pointer(),
+            "version": self.latest_version,
+            "state": self.state,
+            "published": self.is_published,
+            "created_at": _iso(self.created_at),
+            "updated_at": _iso(self.updated_at),
+        }
+
+    def __repr__(self):
+        return f"Spl<{self.name}>"
+
+
+class SplRelease(db.Model):
+    """One publication attempt for one SPL. Append only.
+
+    The row exists before UVLHub is called. If the process dies between the
+    call and the update, the row is still here in the reserved state, which is
+    how the marketplace knows a DOI may have been minted and refuses to tell
+    the developer that retrying is safe.
+
+    "Append only" here means: a release row is never deleted, and never comes
+    to stand for different bytes than the ones it was created for. The single
+    exception is a row that settled as FAILED, which by definition minted
+    nothing: sending the same bytes again re-arms that row rather than
+    inserting a second one, because the unique constraint on
+    (spl_id, content_sha256) is what makes republication idempotent in the
+    first place. The retry takes a fresh version number so versions stay in
+    publication order, and ``attempts`` records that it happened.
+    """
+
+    __tablename__ = "spl_release"
+    __table_args__ = (
+        # One row per version of a line.
+        db.UniqueConstraint("spl_id", "version", name="uq_spl_release_version"),
+        # Republishing identical bytes is idempotent: the second attempt hits
+        # this constraint and is answered with the DOI the first one minted,
+        # instead of minting a second permanent DOI for the same model.
+        db.UniqueConstraint("spl_id", "content_sha256", name="uq_spl_release_content"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    spl_id = db.Column(db.Integer, db.ForeignKey("spl.id"), nullable=False, index=True)
+
+    version = db.Column(db.Integer, nullable=False)
+    doi = db.Column(db.String(128), nullable=False, default="")
+
+    # sha256 of the exact bytes received, hex encoded. Also the idempotency key.
+    content_sha256 = db.Column(db.String(64), nullable=False)
+    size_bytes = db.Column(db.Integer, nullable=False, default=0)
+    filename = db.Column(db.String(255), nullable=False, default="")
+
+    # The UVLHub dataset this attempt touched, written as soon as UVLHub hands
+    # it over and BEFORE the publish call. If publishing then times out, this
+    # is the only thread back to whatever may have been minted.
+    uvlhub_dataset_id = db.Column(db.Integer, nullable=True)
+    # How many times these bytes have been sent. Only ever bumped for a release
+    # that settled as failed, which by definition minted nothing.
+    attempts = db.Column(db.Integer, nullable=False, default=0)
+
+    # The developer whose token was presented. NULL for rows imported from
+    # splent_catalog, which predate any developer account.
+    published_by_id = db.Column(
+        db.Integer, db.ForeignKey("user.id"), nullable=True, index=True
+    )
+    # Frozen at publication time: the profile it was taken from may change
+    # later, but the attribution attached to a permanent DOI must not drift.
+    author_name = db.Column(db.String(200), nullable=False, default="")
+
+    state = db.Column(
+        db.String(20), nullable=False, default=RELEASE_RESERVED, index=True
+    )
+    verification = db.Column(
+        db.String(20), nullable=False, default=VERIFICATION_PENDING
+    )
+    # Human readable outcome, shown on the public page and returned to the CLI.
+    detail = db.Column(db.Text, nullable=False, default="")
+
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
+    completed_at = db.Column(db.DateTime)
+
+    spl = db.relationship("Spl", back_populates="releases")
+    published_by = db.relationship("User", foreign_keys=[published_by_id])
+
+    @property
+    def is_settled(self) -> bool:
+        return self.state in TERMINAL_STATES
+
+    @property
+    def is_published(self) -> bool:
+        return self.state == RELEASE_PUBLISHED
+
+    def to_dict(self, publisher_label: str = "") -> dict:
+        return {
+            "version": self.version,
+            "doi": self.doi or "",
+            "state": self.state,
+            "verification": self.verification,
+            "content_sha256": self.content_sha256,
+            "size_bytes": self.size_bytes,
+            "file": self.filename or "",
+            "attempts": self.attempts,
+            "author": self.author_name or "",
+            "published_by": publisher_label,
+            "created_at": _iso(self.created_at),
+            "completed_at": _iso(self.completed_at),
+        }
+
+    def __repr__(self):
+        return f"SplRelease<spl={self.spl_id} v{self.version} {self.state}>"
+
+
+def _iso(value):
+    value = as_utc(value)
+    return value.isoformat() if value is not None else None

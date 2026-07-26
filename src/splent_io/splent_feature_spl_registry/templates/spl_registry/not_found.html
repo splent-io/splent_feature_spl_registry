@@ -1,0 +1,13 @@
+{% extends layout %}
+
+{% block title %}{{ _("Product line not found") }}{% endblock %}
+
+{% block content %}
+<div style="max-width:42rem;margin:0 auto;padding:3rem 1rem;">
+    <h1 style="font-size:1.6rem;margin:0 0 .75rem;">{{ _("Product line not found") }}</h1>
+    <p style="opacity:.8;margin:0;">
+        {{ _("There is no product line called") }}
+        <code>{{ name }}</code>{{ _(" in this marketplace.") }}
+    </p>
+</div>
+{% endblock %}
