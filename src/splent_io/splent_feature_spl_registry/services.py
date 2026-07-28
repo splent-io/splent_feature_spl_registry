@@ -3,7 +3,11 @@
 The publishing path is the whole point of this feature, and its order is not
 negotiable:
 
-    validate  ->  authorise  ->  count quotas  ->  RESERVE the release row
+    validate  ->  authorise  ->  ┌ gate ───────────────────────────┐
+                                 │ count quotas                    │
+                                 │ RESERVE the release row and     │
+                                 │ record the call on the key      │
+                                 └─────────────────────────────────┘
               ->  call UVLHub  ->  settle the row  ->  verify
 
 The reservation happens before the irreversible call, never after. Recording
@@ -14,9 +18,16 @@ know", and the tempting thing it says instead is "try again", which mints a
 second permanent DOI for the same model. With the row reserved first, a crash
 leaves evidence, and the answer to "did this publish" is a SELECT.
 
+Counting and reserving are inside one gate because they are one decision. A
+count is a snapshot and the row that would change it is written afterwards, so
+without the gate every concurrent publication reads the same number, passes the
+same ceiling, and the bound on the single shared key is only as tight as the
+traffic is quiet. See :mod:`splent_io.splent_feature_spl_registry.gate`.
+
 Everything that reaches UVLHub is checked here first, in cost order, because
 the marketplace holds ONE key for everybody and a rejected upload still spends
-it.
+it. What "spends it" means is recorded in ``SplKeyCall``, one row per
+invocation, which is what the ceilings count.
 """
 
 from __future__ import annotations
@@ -30,6 +41,8 @@ from sqlalchemy.exc import IntegrityError
 from werkzeug.utils import secure_filename
 
 from splent_io.splent_feature_spl_registry import uvlhub
+from splent_io.splent_feature_spl_registry.gate import GateBusy, publishing_gate
+from splent_io.splent_feature_spl_registry.i18n import translate as _
 from splent_io.splent_feature_spl_registry.models import (
     DEFAULT_MIRROR,
     MAX_NAME_LENGTH,
@@ -47,10 +60,14 @@ from splent_io.splent_feature_spl_registry.models import (
     utcnow,
 )
 from splent_io.splent_feature_spl_registry.repositories import (
+    SplKeyCallRepository,
     SplReleaseRepository,
     SplRepository,
 )
-from splent_io.splent_feature_spl_registry.uvl import UvlSyntaxError, parse_uvl_structure
+from splent_io.splent_feature_spl_registry.uvl import (
+    UvlSyntaxError,
+    parse_uvl_structure,
+)
 from splent_framework.services.BaseService import BaseService
 from splent_framework.services.service_locator import get_service_class
 
@@ -90,6 +107,19 @@ class RegistryError(Exception):
         return {"error": self.message, "code": self.code, **self.extra}
 
 
+class _AlreadySettled(Exception):
+    """These exact bytes settled while this request was still deciding.
+
+    Internal to :meth:`SplRegistryService.publish_release`: it lets the
+    reservation step hand a finished answer back up rather than re-arm a row
+    that is not its to re-arm. Never leaves this module.
+    """
+
+    def __init__(self, result: dict):
+        self.result = result
+        super().__init__("release already settled")
+
+
 class ValidatedUvl:
     """A payload that has passed every local check, ready to forward."""
 
@@ -112,21 +142,45 @@ class SplRegistryService(BaseService):
     def __init__(self):
         super().__init__(SplRepository())
         self.releases = SplReleaseRepository()
+        self.key_calls = SplKeyCallRepository()
 
     # ── Reading ───────────────────────────────────────────────────────
 
     def list_spls(self) -> list[Spl]:
+        """Every row, listed or not. Administrative, never served over HTTP."""
         return self.repository.list_all()
+
+    def list_public_spls(self) -> list[Spl]:
+        """What an unauthenticated caller is allowed to know exists."""
+        return self.repository.list_listed()
 
     def get_by_name(self, name: str) -> Spl | None:
         return self.repository.get_by_name(name)
 
-    def require_by_name(self, name: str) -> Spl:
+    def get_public_by_name(self, name: str) -> Spl | None:
+        """A line by name, but only if the world may know it exists."""
         spl = self.repository.get_by_name(name)
+        return spl if spl is not None and spl.is_listed else None
+
+    def unknown_spl_error(self, name: str) -> RegistryError:
+        """The single 'no such line' refusal.
+
+        Built in one place because two different situations have to be
+        indistinguishable from outside: a name nobody registered, and a name
+        that is registered but not publicly listed. If the second one answered
+        anything else, the endpoint would confirm the existence of exactly the
+        names the read path is hiding.
+        """
+        return RegistryError(
+            "unknown_spl",
+            _("There is no product line called '{name}'.").format(name=name),
+            404,
+        )
+
+    def require_public_by_name(self, name: str) -> Spl:
+        spl = self.get_public_by_name(name)
         if spl is None:
-            raise RegistryError(
-                "unknown_spl", f"There is no product line called '{name}'.", 404
-            )
+            raise self.unknown_spl_error(name)
         return spl
 
     def releases_for(self, spl: Spl):
@@ -138,7 +192,7 @@ class SplRegistryService(BaseService):
         This is what the splent CLI and the index builder read instead of
         walking splent_catalog, so it has to stand on its own.
         """
-        spls = self.list_spls()
+        spls = self.list_public_spls()
         return {"total": len(spls), "spls": [spl.to_summary() for spl in spls]}
 
     def detail_payload(self, spl: Spl) -> dict:
@@ -158,14 +212,9 @@ class SplRegistryService(BaseService):
         """
         if user is None:
             return ""
-        profile_service = self._profile_service()
-        if profile_service is not None:
-            try:
-                name = profile_service.display_name(user, default="")
-                if name:
-                    return name
-            except Exception:  # noqa: BLE001 - a profile must not break a listing
-                logger.exception("Could not resolve the display name of a publisher.")
+        name = self._profile_name(user)
+        if name:
+            return name
         email = (getattr(user, "email", "") or "").strip()
         return email.split("@")[0]
 
@@ -176,6 +225,20 @@ class SplRegistryService(BaseService):
 
         ``files`` is the request's MultiDict of file parts, so the "exactly one
         file" rule is enforced here rather than trusted from the route.
+
+        The order below is deliberate, and three steps of it were in the wrong
+        place in an earlier draft:
+
+        * Idempotency is decided BEFORE the quotas. Re-sending bytes that are
+          already published does no work and spends no key, so refusing it for
+          being over quota would be punishing a caller for a call nobody makes.
+        * The quotas are counted BEFORE a new line is created. Creating the row
+          first meant a caller who was over quota still left an empty product
+          line behind, holding a name and eating into their own ceiling on how
+          many lines they may own.
+        * Counting and reserving happen INSIDE the gate, and the line is read
+          again once it is held. Deciding outside it means deciding against a
+          number another worker is in the middle of changing.
         """
         self._require_publishing_enabled()
         name = self._clean_name(name)
@@ -186,20 +249,63 @@ class SplRegistryService(BaseService):
         if payload.root != name:
             raise RegistryError(
                 "root_mismatch",
-                f"The UVL root feature is '{payload.root}' but the product line "
-                f"is '{name}'. They have to be the same name.",
+                _(
+                    "The UVL root feature is '{root}' but the product line is "
+                    "'{name}'. They have to be the same name."
+                ).format(root=payload.root, name=name),
             )
 
-        spl = self._resolve_target(name, user, description)
-        self._check_quotas(spl, user)
-
-        settled = self._existing_outcome(spl, payload)
-        if settled is not None:
-            return settled
-
+        # Read outside the gate: it goes to the profile feature and can be slow,
+        # and nothing about it depends on the counts.
         author = self.author_for(user)
-        release = self._reserve(spl, payload, user, author)
+
+        try:
+            with publishing_gate(self.repository.session, self._gate_timeout()):
+                spl, release = self._decide_and_reserve(
+                    name, payload, user, description, author
+                )
+        except GateBusy as exc:
+            raise RegistryError(
+                "registry_busy",
+                _(
+                    "The marketplace is publishing something else right now. "
+                    "Try again in a moment."
+                ),
+                503,
+                retry_after=5,
+            ) from exc
+        except _AlreadySettled as settled:
+            return settled.result
+
+        if release is None:
+            # An idempotent answer decided inside the gate.
+            return spl
         return self._forward_and_settle(spl, release, payload, author)
+
+    def _decide_and_reserve(self, name, payload, user, description, author):
+        """Everything that has to happen while nobody else is publishing.
+
+        Returns ``(spl, release)`` for a publication that must now go out, or
+        ``(answer, None)`` when these bytes already have an answer.
+        """
+        spl = self.repository.get_by_name(name)
+        if spl is not None:
+            if self._hidden_from(spl, user):
+                self._refuse_hidden(name, user)
+            self._authorise(spl, user)
+            settled = self._existing_outcome(spl, payload)
+            if settled is not None:
+                return settled, None
+
+        self._check_release_quotas(user)
+
+        if spl is None:
+            spl = self._claim(name, user, description)
+        else:
+            self._update_description(spl, description)
+        self._check_spl_quota(spl)
+
+        return spl, self._reserve(spl, payload, user, author)
 
     # ── Validation, in cost order ─────────────────────────────────────
 
@@ -208,37 +314,48 @@ class SplRegistryService(BaseService):
 
         The order is the cost order: the number of parts is a length, the file
         name is a regex, the size is an integer, the decode walks the bytes
-        once and the parse walks the lines. Size is checked before the decode
-        on purpose, because decoding untrusted length is what allocates.
+        once and the parse walks the lines.
+
+        The read itself is bounded rather than the length being checked after
+        the fact. An earlier draft called ``read()`` and then compared the
+        result against the cap, which means the caller had already chosen how
+        much this process allocated by the time the cap was consulted. Reading
+        one byte past the cap answers the same question and lets the caller
+        choose nothing.
         """
         parts = self._file_parts(files)
         if not parts:
             raise RegistryError(
-                "no_file", "Attach the .uvl model as a file part named 'file'."
+                "no_file", _("Attach the .uvl model as a file part named 'file'.")
             )
         if len(parts) > 1:
             raise RegistryError(
-                "too_many_files", "Send exactly one .uvl file, not several."
+                "too_many_files", _("Send exactly one .uvl file, not several.")
             )
 
         upload = parts[0]
         filename = self._clean_filename(getattr(upload, "filename", "") or "")
 
-        content = upload.read()
+        # One byte past the cap is enough to know the file is over it, and
+        # stops a caller choosing how much memory this process allocates.
+        content = upload.read(MAX_UVL_BYTES + 1)
         if not isinstance(content, bytes):  # pragma: no cover - defensive
             content = bytes(content or b"")
 
-        if len(content) < MIN_UVL_BYTES:
-            raise RegistryError(
-                "too_small",
-                f"The file holds {len(content)} bytes. A UVL model is at least "
-                f"{MIN_UVL_BYTES}.",
-            )
         if len(content) > MAX_UVL_BYTES:
             raise RegistryError(
                 "too_large",
-                f"The file is larger than the {MAX_UVL_BYTES // 1024} KB limit.",
+                _("The file is larger than the {limit} KB limit.").format(
+                    limit=MAX_UVL_BYTES // 1024
+                ),
                 413,
+            )
+        if len(content) < MIN_UVL_BYTES:
+            raise RegistryError(
+                "too_small",
+                _(
+                    "The file holds {size} bytes. A UVL model is at least {least}."
+                ).format(size=len(content), least=MIN_UVL_BYTES),
             )
 
         try:
@@ -246,13 +363,18 @@ class SplRegistryService(BaseService):
         except UnicodeDecodeError as exc:
             raise RegistryError(
                 "not_utf8",
-                f"The model has to be UTF-8. It is not, at byte {exc.start}.",
+                _("The model has to be UTF-8. It is not, at byte {at}.").format(
+                    at=exc.start
+                ),
             ) from exc
 
         try:
             structure = parse_uvl_structure(text)
         except UvlSyntaxError as exc:
-            raise RegistryError("invalid_uvl", f"The model does not parse. {exc}")
+            raise RegistryError(
+                "invalid_uvl",
+                _("The model does not parse. {reason}").format(reason=exc),
+            )
 
         return ValidatedUvl(content, text, filename, structure)
 
@@ -275,8 +397,10 @@ class SplRegistryService(BaseService):
         if not SPL_NAME.match(name):
             raise RegistryError(
                 "invalid_name",
-                "A product line name is lower case letters, digits and "
-                "underscores, starting with a letter.",
+                _(
+                    "A product line name is lower case letters, digits and "
+                    "underscores, starting with a letter."
+                ),
             )
         return name
 
@@ -288,14 +412,19 @@ class SplRegistryService(BaseService):
         """
         raw = (raw or "").strip()
         if not raw:
-            raise RegistryError("bad_filename", "The file part has no name.")
+            raise RegistryError("bad_filename", _("The file part has no name."))
         if "/" in raw or "\\" in raw or "\x00" in raw:
-            raise RegistryError("bad_filename", "The file name cannot contain a path.")
+            raise RegistryError(
+                "bad_filename", _("The file name cannot contain a path.")
+            )
         cleaned = secure_filename(raw)
         if not cleaned or not UVL_FILENAME.match(cleaned):
-            raise RegistryError("bad_filename", f"'{raw}' is not usable as a file name.")
+            raise RegistryError(
+                "bad_filename",
+                _("'{raw}' is not usable as a file name.").format(raw=raw),
+            )
         if not cleaned.lower().endswith(".uvl"):
-            raise RegistryError("bad_filename", "The model has to be a .uvl file.")
+            raise RegistryError("bad_filename", _("The model has to be a .uvl file."))
         return cleaned
 
     def _clean_description(self, description) -> str:
@@ -303,108 +432,196 @@ class SplRegistryService(BaseService):
         if len(text) > MAX_DESCRIPTION_LENGTH:
             raise RegistryError(
                 "invalid_description",
-                f"The description is longer than {MAX_DESCRIPTION_LENGTH} characters.",
+                _("The description is longer than {limit} characters.").format(
+                    limit=MAX_DESCRIPTION_LENGTH
+                ),
             )
         return text
 
     # ── Authorisation ─────────────────────────────────────────────────
 
-    def _resolve_target(self, name: str, user, description) -> Spl:
-        """The line being published to, claimed on the spot if it is new."""
-        description = self._clean_description(description)
-        spl = self.repository.get_by_name(name)
+    def _authorise(self, spl: Spl, user) -> None:
+        """Refuse a caller who may not publish to an existing line.
 
-        if spl is None:
-            owned = self.repository.count_for_owner(user.id)
-            ceiling = int(current_app.config.get("SPL_REGISTRY_MAX_SPLS_PER_USER", 5))
-            if owned >= ceiling:
-                raise RegistryError(
-                    "quota_exceeded",
-                    f"You already own {owned} product lines, which is the limit.",
-                    429,
-                )
-            try:
-                return self.repository.create(
-                    name=name, description=description, owner_id=user.id
-                )
-            except IntegrityError:
-                # Two first publications of the same name raced. The unique
-                # constraint picked a winner; read it and fall through to the
-                # ownership check, which refuses the loser if it is not theirs.
-                self.repository.session.rollback()
-                spl = self.repository.get_by_name(name)
-                if spl is None:  # pragma: no cover - the constraint said it exists
-                    raise
-
+        Every refusal here goes through ``_refuse_existing``, which decides
+        between 403 and 404 by whether the line is publicly listed. That is the
+        whole of the rule: a 403 admits the name is taken, which is free to
+        admit about a line anybody can read in ``GET /api/v1/spls``, and is a
+        disclosure about one they cannot.
+        """
         if spl.state == SPL_BLOCKED:
-            raise RegistryError(
+            raise self._refuse_existing(
+                spl,
                 "spl_blocked",
-                f"'{spl.name}' is not accepting releases. Ask an administrator.",
-                403,
+                _("'{name}' is not accepting releases. Ask an administrator.").format(
+                    name=spl.name
+                ),
             )
         if spl.owner_id is None:
-            raise RegistryError(
+            raise self._refuse_existing(
+                spl,
                 "no_owner",
-                f"'{spl.name}' has no owner yet, so nobody can publish to it. "
-                "Ask an administrator to assign one.",
-                403,
+                _(
+                    "'{name}' has no owner yet, so nobody can publish to it. Ask "
+                    "an administrator to assign one."
+                ).format(name=spl.name),
             )
         if spl.owner_id != user.id:
-            raise RegistryError(
-                "not_owner", f"'{spl.name}' belongs to another developer.", 403
+            raise self._refuse_existing(
+                spl,
+                "not_owner",
+                _("'{name}' belongs to another developer.").format(name=spl.name),
             )
 
+    def _refuse_existing(self, spl: Spl, code: str, message: str) -> RegistryError:
+        """403 for a line the world can see, 404 for one it cannot.
+
+        A 403 admits the name is taken, which is free to admit about a line
+        anybody can already read in GET /api/v1/spls and is a disclosure about
+        one they cannot, so a line that is not listed is answered with the same
+        refusal a name nobody registered gets. Callers that are not the owner
+        never reach this for an unlisted line; they are turned away earlier, by
+        ``_refuse_hidden``, which also charges them for it.
+        """
+        if not spl.is_listed:
+            return self.unknown_spl_error(spl.name)
+        return RegistryError(code, message, 403)
+
+    def _hidden_from(self, spl: Spl, user) -> bool:
+        """Whether this caller must not learn that this line exists."""
+        return not spl.is_listed and spl.owner_id != getattr(user, "id", None)
+
+    def _refuse_hidden(self, name: str, user) -> None:
+        """Answer a withdrawn line the way an unregistered name answers.
+
+        The 404 alone was never enough, because an unregistered name does not
+        answer 404: it answers 201, and the line gets created. That made the
+        publishing endpoint the exact oracle ``Spl.listed`` exists to prevent,
+        and the cheapest way to read it was to stop being able to create
+        anything: own five lines, and from then on every free name answered 429
+        from the claim ceiling while every withdrawn one answered 404 from the
+        ownership check, which ran before a single quota was counted. Unlimited
+        and free.
+
+        So the quotas are counted first, in the same order and against the same
+        ceilings a claim would meet. A caller who cannot claim now gets 429 for
+        a withdrawn name and 429 for a free one, which is the same answer, and
+        a caller who can claim learns the difference only by actually claiming:
+        a permanent, publicly listed line, at most as many as their ceiling
+        allows, with their name on every one of them.
+        """
+        self._check_release_quotas(user)
+        self._check_claim_quota(user)
+        raise self.unknown_spl_error(name)
+
+    def _check_claim_quota(self, user) -> None:
+        """The ceiling on how many product lines one developer may own."""
+        owned = self.repository.count_for_owner(user.id)
+        ceiling = int(current_app.config.get("SPL_REGISTRY_MAX_SPLS_PER_USER", 5))
+        if owned >= ceiling:
+            raise RegistryError(
+                "quota_exceeded",
+                _("You already own {owned} product lines, which is the limit.").format(
+                    owned=owned
+                ),
+                429,
+            )
+
+    def _claim(self, name: str, user, description) -> Spl:
+        """Register a line nobody holds yet, on its first publication."""
+        description = self._clean_description(description)
+        self._check_claim_quota(user)
+        try:
+            return self.repository.create(
+                name=name, description=description, owner_id=user.id
+            )
+        except IntegrityError:
+            # Two first publications of the same name raced. The unique
+            # constraint picked a winner; read it back and put the loser
+            # through the ownership check, which refuses it.
+            self.repository.session.rollback()
+            spl = self.repository.get_by_name(name)
+            if spl is None:  # pragma: no cover - the constraint said it exists
+                raise
+            self._authorise(spl, user)
+            return spl
+
+    def _update_description(self, spl: Spl, description) -> None:
+        description = self._clean_description(description)
         if description and description != (spl.description or ""):
             self.repository.update(spl.id, description=description)
-        return spl
 
     def _require_publishing_enabled(self) -> None:
         if not current_app.config.get("SPL_REGISTRY_PUBLISHING_ENABLED", True):
             raise RegistryError(
                 "publishing_disabled",
-                "Publishing is paused on this marketplace right now. Reading "
-                "the registry still works.",
+                _(
+                    "Publishing is paused on this marketplace right now. "
+                    "Reading the registry still works."
+                ),
                 503,
             )
         if not uvlhub.is_configured():
             raise RegistryError(
                 "publishing_disabled",
-                "This marketplace has no publishing credentials configured.",
+                _("This marketplace has no publishing credentials configured."),
                 503,
             )
 
     # ── Quotas, counted in SQL ────────────────────────────────────────
 
-    def _check_quotas(self, spl: Spl, user) -> None:
-        """Three ceilings, all counted in the database.
+    def _quota_window_hours(self) -> int:
+        return int(current_app.config.get("SPL_REGISTRY_QUOTA_WINDOW_HOURS", 24))
 
-        Counting in SQL rather than in memory is what makes them mean anything:
-        the marketplace runs several workers, and a per process counter would
-        multiply every allowance below by the number of them.
+    def _gate_timeout(self) -> int:
+        return int(current_app.config.get("SPL_REGISTRY_GATE_TIMEOUT_SECONDS", 10))
+
+    def _check_release_quotas(self, user) -> None:
+        """The two ceilings that do not need a product line to exist yet.
+
+        Counted over the key call ledger, not over the releases: a model that
+        is refused and sent again re-arms its release row, so counting rows
+        would say one call where ten were made, and a broken model could be
+        retried against the shared key for ever.
+
+        Counting in SQL rather than in memory is what makes them mean anything
+        across workers, and every one of these runs inside the publishing gate,
+        which is what makes them mean anything across concurrent requests.
         """
-        hours = int(current_app.config.get("SPL_REGISTRY_QUOTA_WINDOW_HOURS", 24))
-        checks = (
-            (
-                self.releases.count_recent(hours),
-                current_app.config.get("SPL_REGISTRY_MAX_RELEASES_TOTAL", 100),
-                "This marketplace has published all it can for now. Try later.",
-            ),
-            (
-                self.releases.count_recent_for_user(user.id, hours),
-                current_app.config.get("SPL_REGISTRY_MAX_RELEASES_PER_USER", 10),
-                f"You have published as many releases as you can in {hours} hours.",
-            ),
-            (
-                self.releases.count_recent_for_spl(spl.id, hours),
-                current_app.config.get("SPL_REGISTRY_MAX_RELEASES_PER_SPL", 5),
-                f"'{spl.name}' has had as many releases as it can in {hours} hours.",
-            ),
+        hours = self._quota_window_hours()
+        self._enforce(
+            self.key_calls.count_recent(hours),
+            current_app.config.get("SPL_REGISTRY_MAX_RELEASES_TOTAL", 100),
+            _("This marketplace has published all it can for now. Try later."),
+            hours,
         )
-        for used, allowed, message in checks:
-            if used >= int(allowed):
-                raise RegistryError(
-                    "quota_exceeded", message, 429, retry_after=hours * 3600
-                )
+        self._enforce(
+            self.key_calls.count_recent_for_user(user.id, hours),
+            current_app.config.get("SPL_REGISTRY_MAX_RELEASES_PER_USER", 10),
+            _(
+                "You have published as many releases as you can in {hours} hours."
+            ).format(hours=hours),
+            hours,
+        )
+
+    def _check_spl_quota(self, spl: Spl) -> None:
+        """The ceiling on one product line, counted once the line is known."""
+        hours = self._quota_window_hours()
+        self._enforce(
+            self.key_calls.count_recent_for_spl(spl.id, hours),
+            current_app.config.get("SPL_REGISTRY_MAX_RELEASES_PER_SPL", 5),
+            _("'{name}' has had as many releases as it can in {hours} hours.").format(
+                name=spl.name, hours=hours
+            ),
+            hours,
+        )
+
+    @staticmethod
+    def _enforce(used: int, allowed, message: str, hours: int) -> None:
+        if used >= int(allowed):
+            raise RegistryError(
+                "quota_exceeded", message, 429, retry_after=hours * 3600
+            )
 
     # ── Idempotency ───────────────────────────────────────────────────
 
@@ -416,14 +633,25 @@ class SplRegistryService(BaseService):
         answer is not known yet, or returns None to let a failed attempt be
         tried again.
         """
-        previous = self.releases.get_by_content(spl.id, payload.sha256)
+        return self._outcome_for(
+            spl, self.releases.get_by_content(spl.id, payload.sha256)
+        )
+
+    def _outcome_for(self, spl: Spl, previous):
+        """The same decision, for a row the caller has already read.
+
+        Split out so ``_reserve`` can ask it about the row it is holding rather
+        than assume a caller filtered it. That assumption is what let a
+        PUBLISHED release be re-armed: its permanent DOI erased from the
+        registry and the same bytes relayed again, minting a second one.
+        """
         if previous is None:
             return None
 
         if previous.state == RELEASE_PUBLISHED:
             result = self._result(spl, previous)
             result["idempotent"] = True
-            result["message"] = (
+            result["message"] = _(
                 "This exact model is already published. Nothing was sent to "
                 "UVLHub and no new DOI was minted."
             )
@@ -432,8 +660,10 @@ class SplRegistryService(BaseService):
         if previous.state == RELEASE_RESERVED:
             raise RegistryError(
                 "release_in_flight",
-                "A publication of this exact model is already under way. Wait "
-                "for it to finish before sending it again.",
+                _(
+                    "A publication of this exact model is already under way. "
+                    "Wait for it to finish before sending it again."
+                ),
                 409,
                 version=previous.version,
             )
@@ -441,11 +671,13 @@ class SplRegistryService(BaseService):
         if previous.state == RELEASE_UNKNOWN:
             raise RegistryError(
                 "release_undetermined",
-                "An earlier publication of this exact model did not report "
-                "back, so it is not known whether a DOI was minted for it. "
-                "Sending it again could mint a second permanent DOI for the "
-                f"same model. An administrator has to settle release "
-                f"{previous.version} first.",
+                _(
+                    "An earlier publication of this exact model did not report "
+                    "back, so it is not known whether a DOI was minted for it. "
+                    "Sending it again could mint a second permanent DOI for the "
+                    "same model. An administrator has to settle release "
+                    "{version} first."
+                ).format(version=previous.version),
                 409,
                 version=previous.version,
             )
@@ -455,27 +687,52 @@ class SplRegistryService(BaseService):
     # ── Reserve, forward, settle ──────────────────────────────────────
 
     def _reserve(self, spl: Spl, payload: ValidatedUvl, user, author: dict):
-        """Write the release row BEFORE UVLHub is called.
+        """Write the release row BEFORE UVLHub is called, and charge the key.
 
         This is the ordering the whole design turns on. Once this returns there
         is a durable record that a publication of these bytes was started, so
-        any outcome, including no outcome at all, is answerable afterwards.
+        any outcome, including no outcome at all, is answerable afterwards. The
+        ``SplKeyCall`` row written beside it is the other half: it is what the
+        ceilings count, so a retry costs allowance even though it reuses the
+        release row.
+
+        The dataset id is written here too, before anything irreversible, for
+        the line that already has one. On that path UVLHub is asked for a new
+        version of a dataset the registry already knows, so there is no later
+        moment at which the id becomes known, and a call that never reports
+        back would otherwise leave a reserved row with nothing in it to look
+        the publication up by.
+
+        ONLY A FAILED ROW IS EVER RE-ARMED, and that is checked here rather
+        than assumed of the caller. An earlier version re-armed whatever
+        ``get_by_content`` returned, on the strength of ``_existing_outcome``
+        having filtered it first, and there was a path where it had not run at
+        all: the claim race, where the line was read back after another request
+        created it. Re-arming a PUBLISHED row sets its doi to "" and sends the
+        same bytes to UVLHub again, which erases a permanent identifier from
+        the registry and mints a second one for the same model. That is the one
+        outcome this whole design exists to prevent.
         """
         previous = self.releases.get_by_content(spl.id, payload.sha256)
+        if previous is not None and previous.state != RELEASE_FAILED:
+            settled = self._outcome_for(spl, previous)
+            if settled is not None:
+                raise _AlreadySettled(settled)
+
         for attempt in range(VERSION_RACE_RETRIES):
             version = self.releases.next_version(spl.id)
             try:
                 if previous is not None:
                     # A failed attempt at these exact bytes. Re-arm it with a
                     # fresh version so releases stay in publication order.
-                    return self.releases.update(
+                    release = self.releases.update(
                         previous.id,
                         version=version,
                         state=RELEASE_RESERVED,
                         verification=VERIFICATION_PENDING,
                         detail="",
                         doi="",
-                        uvlhub_dataset_id=None,
+                        uvlhub_dataset_id=spl.uvlhub_dataset_id,
                         filename=payload.filename,
                         size_bytes=payload.size,
                         published_by_id=user.id,
@@ -484,28 +741,49 @@ class SplRegistryService(BaseService):
                         completed_at=None,
                         created_at=utcnow(),
                     )
-                return self.releases.create(
-                    spl_id=spl.id,
-                    version=version,
-                    content_sha256=payload.sha256,
-                    size_bytes=payload.size,
-                    filename=payload.filename,
-                    published_by_id=user.id,
-                    author_name=author.get("name", ""),
-                    state=RELEASE_RESERVED,
-                    verification=VERIFICATION_PENDING,
-                    attempts=1,
-                )
+                else:
+                    release = self.releases.create(
+                        spl_id=spl.id,
+                        version=version,
+                        content_sha256=payload.sha256,
+                        size_bytes=payload.size,
+                        filename=payload.filename,
+                        uvlhub_dataset_id=spl.uvlhub_dataset_id,
+                        published_by_id=user.id,
+                        author_name=author.get("name", ""),
+                        state=RELEASE_RESERVED,
+                        verification=VERIFICATION_PENDING,
+                        attempts=1,
+                    )
+                self._charge_key(spl, release, user)
+                return release
             except IntegrityError:
                 self.releases.session.rollback()
                 if attempt == VERSION_RACE_RETRIES - 1:
                     raise RegistryError(
                         "release_in_flight",
-                        "Another release of this product line is being "
-                        "published right now. Try again in a moment.",
+                        _(
+                            "Another release of this product line is being "
+                            "published right now. Try again in a moment."
+                        ),
                         409,
                     )
         raise AssertionError("unreachable")  # pragma: no cover
+
+    def _charge_key(self, spl: Spl, release, user) -> None:
+        """Record that the one shared UVLHub key is about to be used.
+
+        Written for every reservation, first attempt and retry alike, and never
+        updated afterwards. It is committed here, inside the gate and before
+        the network call, so the next request's count sees it whatever happens
+        to this one.
+        """
+        self.key_calls.record(
+            spl_id=spl.id,
+            release_id=release.id,
+            user_id=getattr(user, "id", None),
+        )
+        self.key_calls.session.commit()
 
     def _forward_and_settle(
         self, spl: Spl, release, payload: ValidatedUvl, author: dict
@@ -517,7 +795,8 @@ class SplRegistryService(BaseService):
         )
 
         try:
-            if spl.uvlhub_dataset_id:
+            dataset_id = spl.uvlhub_dataset_id or self._adopt_dataset(spl, release)
+            if dataset_id:
                 # A dataset id is NEVER taken from the request. It comes from
                 # this row, which UVLHub itself filled in. Reading it from the
                 # client would let any authenticated developer push a version
@@ -525,7 +804,7 @@ class SplRegistryService(BaseService):
                 # is satisfied by the marketplace key for every dataset the
                 # marketplace owns.
                 result = uvlhub.new_version(
-                    spl.uvlhub_dataset_id, payload.content, payload.filename
+                    dataset_id, payload.content, payload.filename
                 )
             else:
                 result = self._create_and_publish(
@@ -547,7 +826,7 @@ class SplRegistryService(BaseService):
             # say what, which is the undetermined case, not a failure.
             raise self._undetermined(
                 release,
-                uvlhub.UvlhubUnavailable("UVLHub published but returned no DOI."),
+                uvlhub.UvlhubUnavailable(_("UVLHub published but returned no DOI.")),
             )
 
         try:
@@ -566,6 +845,85 @@ class SplRegistryService(BaseService):
         self._verify(release, spl, payload, raw_url)
         return self._result(spl, release)
 
+    def _adopt_dataset(self, spl: Spl, release):
+        """The dataset behind a DOI the registry already points at.
+
+        A line can carry a published DOI and no dataset id: every line that
+        predates this registry does. The seeder and ``import-catalog`` both
+        write ``latest_doi`` from a metadata.toml and neither can know the
+        dataset, because a metadata.toml never held one.
+
+        Until this existed, that line's first real publication took the "create
+        a new dataset" branch, minted an unrelated DOI, and ``_promote``
+        overwrote the pointer with it. The original DOI was left orphaned:
+        still permanent on Zenodo, no longer pointed at by anything, and not a
+        version predecessor of the new one, so the version chain this feature
+        exists to maintain was quietly cut in two. That is the primary
+        splent_catalog to registry migration path, not an edge case, and
+        ``uvlhub.lookup_doi`` had been sitting here unused since the day it was
+        written.
+
+        The lookup is a GET and happens before anything irreversible, so a
+        failure settles the reservation as FAILED, which is the state that says
+        nothing was minted and the same bytes may go again.
+
+        Returns None when the line has no DOI either, which is a genuinely new
+        line and belongs on the create path.
+        """
+        if not spl.latest_doi:
+            return None
+        try:
+            found = uvlhub.lookup_doi(spl.latest_doi)
+            dataset_id = int(found.get("dataset_id") or 0)
+        except uvlhub.UvlhubUnavailable as exc:
+            self._settle(release, RELEASE_FAILED, detail=str(exc))
+            raise RegistryError(
+                "uvlhub_unavailable",
+                _(
+                    "UVLHub could not be asked which dataset {doi} belongs to, "
+                    "so nothing was published. Nothing was minted either, so "
+                    "the same model can be sent again."
+                ).format(doi=spl.latest_doi),
+                502,
+            ) from exc
+        except (uvlhub.UvlhubError, TypeError, ValueError) as exc:
+            self._settle(release, RELEASE_FAILED, detail=str(exc))
+            raise RegistryError(
+                "dataset_unresolved",
+                _(
+                    "'{name}' points at DOI {doi}, but UVLHub does not resolve "
+                    "it to a dataset this marketplace can version. Publishing "
+                    "anyway would mint a second, unrelated DOI and orphan that "
+                    "one, so an administrator has to sort the pointer out "
+                    "first."
+                ).format(name=spl.name, doi=spl.latest_doi),
+                409,
+            ) from exc
+
+        if not dataset_id:
+            self._settle(
+                release,
+                RELEASE_FAILED,
+                detail=f"UVLHub named no dataset for {spl.latest_doi}.",
+            )
+            raise RegistryError(
+                "dataset_unresolved",
+                _(
+                    "'{name}' points at DOI {doi}, but UVLHub does not resolve "
+                    "it to a dataset this marketplace can version. Publishing "
+                    "anyway would mint a second, unrelated DOI and orphan that "
+                    "one, so an administrator has to sort the pointer out "
+                    "first."
+                ).format(name=spl.name, doi=spl.latest_doi),
+                409,
+            )
+
+        # Written down before the irreversible call, on both rows, exactly as
+        # the create path writes it the moment UVLHub hands it over.
+        self.repository.update(spl.id, uvlhub_dataset_id=dataset_id)
+        self.releases.update(release.id, uvlhub_dataset_id=dataset_id)
+        return dataset_id
+
     def _create_and_publish(self, release, payload, title, description, author):
         """First release of a line: create the draft, then mint the DOI.
 
@@ -578,7 +936,7 @@ class SplRegistryService(BaseService):
         )
         dataset_id = draft.get("dataset_id")
         if not dataset_id:
-            raise uvlhub.UvlhubRejected("UVLHub created no dataset for the model.")
+            raise uvlhub.UvlhubRejected(_("UVLHub created no dataset for the model."))
         self.releases.update(release.id, uvlhub_dataset_id=int(dataset_id))
         return uvlhub.publish(dataset_id)
 
@@ -610,10 +968,12 @@ class SplRegistryService(BaseService):
         )
         return RegistryError(
             "release_undetermined",
-            "The publication was sent but UVLHub did not report back, so it is "
-            "not known whether a DOI was minted. Do NOT send it again: an "
-            f"administrator has to check and settle release {release.version} "
-            "first.",
+            _(
+                "The publication was sent but UVLHub did not report back, so "
+                "it is not known whether a DOI was minted. Do not send it "
+                "again. An administrator has to check and settle release "
+                "{version} first."
+            ).format(version=release.version),
             502,
             version=release.version,
             state=RELEASE_UNKNOWN,
@@ -645,7 +1005,9 @@ class SplRegistryService(BaseService):
         to say what it actually contains.
         """
         if not current_app.config.get("SPL_REGISTRY_VERIFY_PUBLISHED", True):
-            self.releases.update(release.id, verification=VERIFICATION_UNKNOWN)
+            # Left pending, which is the state that reads "not checked".
+            # Calling it unknown would claim a check ran and came back
+            # inconclusive, and no check ran at all.
             return
         url = raw_url or uvlhub.raw_url_for(
             spl.uvl_mirror or DEFAULT_MIRROR, release.doi, release.filename
@@ -656,7 +1018,9 @@ class SplRegistryService(BaseService):
             self.releases.update(
                 release.id,
                 verification=VERIFICATION_UNKNOWN,
-                detail=f"The published file could not be read back. {exc}",
+                detail=_("The published file could not be read back. {reason}").format(
+                    reason=exc
+                ),
             )
             return
         if served == payload.content:
@@ -665,7 +1029,7 @@ class SplRegistryService(BaseService):
         self.releases.update(
             release.id,
             verification=VERIFICATION_MISMATCH,
-            detail="What UVLHub serves for this DOI is not what was sent.",
+            detail=_("What UVLHub serves for this DOI is not what was sent."),
         )
         logger.error(
             "Release %s of SPL %s does not match what UVLHub serves at %s",
@@ -699,32 +1063,49 @@ class SplRegistryService(BaseService):
         Taken from the publishing developer's own profile, never from the
         request. A free text author on a permanent DOI would let anyone put
         anyone else's name on a model.
-        """
-        author = {"name": "", "affiliation": "", "orcid": ""}
-        profile_service = self._profile_service()
-        if profile_service is not None:
-            try:
-                profile = profile_service.get(user)
-                if profile is not None:
-                    resolved = profile.to_author()
-                    if isinstance(resolved, dict):
-                        author.update(
-                            {
-                                key: str(resolved.get(key) or "")
-                                for key in ("name", "affiliation", "orcid")
-                            }
-                        )
-            except Exception:  # noqa: BLE001 - never block a release on this
-                logger.exception("Could not read the publisher's profile.")
 
-        if not author["name"].strip():
-            # The profile is empty. Credit the marketplace rather than guess at
-            # a person, and never fall back to the email address: it would end
-            # up on a permanent public record.
-            author["name"] = DEFAULT_AUTHOR
-            author["affiliation"] = ""
-            author["orcid"] = ""
-        return author
+        The credit carries a name and nothing else, because a name and nothing
+        else is what a SPLENT profile holds. Filling in an affiliation or an
+        ORCID from anywhere would be inventing them, and they would be
+        inventing them onto a permanent record.
+        """
+        name = self._profile_name(user)
+        # The profile is absent or empty. Credit the marketplace rather than
+        # guess at a person, and never fall back to the email address: it would
+        # end up on a permanent public record.
+        return {"name": name or DEFAULT_AUTHOR}
+
+    def _profile_name(self, user) -> str:
+        """The publisher's own name, if the product installs profiles at all.
+
+        The profile feature (splent-io/splent_feature_profile) registers
+        ``UserProfileService`` and exposes exactly two methods, of which
+        ``get_by_user_id(user_id)`` is the one that reads. The UserProfile it
+        returns carries ``name`` and ``surname``, and nothing else about a
+        person: there is no display name helper, no affiliation and no ORCID.
+
+        A product need not install profiles, and one that does may have a user
+        who never filled the form in, so both are answered with an empty string
+        rather than an error.
+        """
+        user_id = getattr(user, "id", None)
+        if user_id is None:
+            return ""
+        profile_service = self._profile_service()
+        if profile_service is None:
+            return ""
+        try:
+            profile = profile_service.get_by_user_id(user_id)
+        except Exception:  # noqa: BLE001 - a profile must never break a release
+            logger.exception("Could not read the publisher's profile.")
+            return ""
+        if profile is None:
+            return ""
+        parts = [
+            str(getattr(profile, field, "") or "").strip()
+            for field in ("name", "surname")
+        ]
+        return " ".join(part for part in parts if part)
 
     @staticmethod
     def _profile_service():
@@ -735,7 +1116,7 @@ class SplRegistryService(BaseService):
         profiles.
         """
         try:
-            return get_service_class(current_app, "ProfileService")()
+            return get_service_class(current_app, "UserProfileService")()
         except (KeyError, RuntimeError):
             return None
 
@@ -745,21 +1126,51 @@ class SplRegistryService(BaseService):
         """Releases whose outcome nobody knows yet."""
         return self.releases.list_stuck(older_than_hours)
 
-    def settle_manually(self, release, doi: str = "", note: str = "") -> None:
+    def settle_manually(
+        self, release, doi: str = "", note: str = "", dataset_id=None
+    ) -> None:
         """Record what an administrator found out about an undetermined release.
 
         With a DOI the release becomes published and the line's pointer moves
         onto it. Without one it becomes failed, which is what frees the same
         bytes to be published again.
+
+        ``dataset_id`` is the UVLHub dataset the administrator found the DOI
+        on. It is optional because it is not always knowable at settling time:
+        a create path that timed out at the upload step leaves the release with
+        no dataset id at all. When it is left out the line keeps whatever it
+        had, and the next publication resolves the dataset from the DOI itself
+        rather than starting a new one, which is what ``_adopt_dataset`` is
+        for.
+
+        Only a release nobody knows the outcome of can be settled. A release
+        that already carries a DOI is a permanent public record, and letting a
+        typed argument overwrite it would be the one destructive operation in
+        a feature built entirely out of append only ones.
         """
+        if release.state not in (RELEASE_RESERVED, RELEASE_UNKNOWN):
+            raise RegistryError(
+                "already_settled",
+                _(
+                    "Release {version} already settled as '{state}'. Only a "
+                    "release whose outcome is unknown can be settled by hand."
+                ).format(version=release.version, state=release.state),
+                409,
+            )
+
         doi = (doi or "").strip()
         if doi:
+            try:
+                dataset_id = int(dataset_id) if dataset_id else None
+            except (TypeError, ValueError):
+                dataset_id = None
             self.releases.update(
                 release.id,
                 state=RELEASE_PUBLISHED,
                 doi=doi,
+                uvlhub_dataset_id=dataset_id or release.uvlhub_dataset_id,
                 verification=VERIFICATION_UNKNOWN,
-                detail=note or "Settled by an administrator.",
+                detail=note or _("Settled by an administrator."),
                 completed_at=utcnow(),
             )
             spl = self.repository.get_by_id(release.spl_id)
@@ -769,7 +1180,9 @@ class SplRegistryService(BaseService):
                     latest_doi=doi,
                     latest_file=release.filename,
                     latest_version=release.version,
-                    uvlhub_dataset_id=release.uvlhub_dataset_id or spl.uvlhub_dataset_id,
+                    uvlhub_dataset_id=dataset_id
+                    or release.uvlhub_dataset_id
+                    or spl.uvlhub_dataset_id,
                     state=SPL_PUBLISHED,
                 )
             return
@@ -777,6 +1190,15 @@ class SplRegistryService(BaseService):
             release.id,
             state=RELEASE_FAILED,
             verification=VERIFICATION_UNKNOWN,
-            detail=note or "Settled by an administrator: nothing was minted.",
+            detail=note or _("Settled by an administrator. Nothing was minted."),
             completed_at=utcnow(),
         )
+
+    def set_listed(self, spl: Spl, listed: bool) -> Spl:
+        """Show a product line in the public index, or withdraw it from it.
+
+        Withdrawing does not delete anything. The releases and their DOIs stay
+        exactly where they are, because a DOI is permanent whatever this
+        marketplace chooses to advertise.
+        """
+        return self.repository.update(spl.id, listed=bool(listed)) or spl

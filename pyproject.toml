@@ -29,30 +29,57 @@ cli_version = "1.14.0"
 # Declares what this feature provides to and requires from the product.
 # Used by `splent feature:check` and `splent product:derive` for validation.
 [tool.splent.contract]
-description = "spl_registry feature"
+description = "Registry of software product lines, and the relay that publishes their UVL models to UVLHub"
 
 [tool.splent.contract.provides]
 # Routes exposed by this feature
-routes = ["/spl_registry"]
+routes = [
+    "/api/v1/spls",
+    "/api/v1/spls/<name>",
+    "/api/v1/spls/<name>/releases",
+    "/marketplace/spls/<name>",
+]
 # Blueprint names registered into Flask
 blueprints = ["spl_registry_bp"]
 # SQLAlchemy models introduced by this feature
-models = []
+models = ["Spl", "SplRelease", "SplKeyCall"]
 # CLI commands added by this feature
-commands = []
+commands = [
+    "import-catalog",
+    "list",
+    "stuck",
+    "settle",
+    "set-owner",
+    "visibility",
+]
 
 [tool.splent.contract.requires]
-# Other SPLENT features this feature depends on (e.g. ["auth", "mail"])
-features = []
-# Environment variables this feature expects to be set
-env_vars = []
+# Other SPLENT features this feature depends on.
+#   auth    the User that an owner and a publisher point at
+#   apikeys the write_spl Bearer token the publishing endpoint is guarded by
+# profile is NOT here on purpose: a publication is credited to the publisher's
+# profile when the product installs one, and to the marketplace when it does
+# not, so the feature works either way.
+features = ["auth", "apikeys"]
+# Environment variables this feature expects to be set.
+#
+# UVLHUB_API_KEY is the single server-side publishing credential. Without it
+# every read path still works and the write path answers 503.
+#
+# SPL_REGISTRY_PUBLISHING_ENABLED is the arming switch, and it is declared here
+# rather than left to be inferred. config.py reads it through a _flag() helper,
+# which `splent feature:contract` cannot see into, so a switch that is not
+# written down here is a switch `splent feature:env` never puts in a generated
+# .env and nobody reading this contract knows exists. It defaults to false: the
+# relay is armed on purpose or not at all.
+env_vars = ["UVLHUB_API_KEY", "SPL_REGISTRY_PUBLISHING_ENABLED"]
 
 # ── Extension points ──────────────────────────────────────────────────────────
 # Declares what other features can override or extend via refinement.
 # See: splent feature:xray
 [tool.splent.contract.extensible]
-services = []
-templates = []
+services = ["SplRegistryService"]
+templates = ["spl_registry/detail.html", "spl_registry/not_found.html"]
 models = []
 hooks = []
 routes = false

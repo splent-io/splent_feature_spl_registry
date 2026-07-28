@@ -5,9 +5,11 @@
 {% block content %}
 <div style="max-width:42rem;margin:0 auto;padding:3rem 1rem;">
     <h1 style="font-size:1.6rem;margin:0 0 .75rem;">{{ _("Product line not found") }}</h1>
+    {# One sentence, one translatable string. Split around the name it left
+       translators holding fragments they cannot reorder for their own
+       grammar, and glued a leading space onto a msgid to fake the spacing. #}
     <p style="opacity:.8;margin:0;">
-        {{ _("There is no product line called") }}
-        <code>{{ name }}</code>{{ _(" in this marketplace.") }}
+        {{ _("There is no product line called %(name)s in this marketplace.", name=name) }}
     </p>
 </div>
 {% endblock %}

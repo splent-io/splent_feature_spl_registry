@@ -89,24 +89,84 @@ Quotas are counted with SQL `COUNT`s, never in-process counters, because
 several workers run in parallel and a per-process counter would multiply every
 allowance by the number of them.
 
+## 403 or 404
+
+Every product line is in the public index unless an administrator withdraws it
+with `visibility <spl> withdrawn`. That one flag decides what the publishing
+endpoint says about a line that is not yours:
+
+| the line is  | answer | why |
+|--------------|--------|-----|
+| listed       | `403`  | admitting the name is taken tells the caller nothing they cannot read in `GET /api/v1/spls` |
+| withdrawn    | `404`  | the same answer, code and wording as a name nobody registered, so the write path cannot be walked to find what the read path hides |
+
+Withdrawing hides a line. It deletes nothing: every release and every DOI stays
+exactly where it is, and the owner can still publish to it.
+
+## Authorship
+
+A publication is credited to the publishing developer's profile, read server
+side and never from a request field, because an author line a stranger can
+choose is an impersonation vector on a permanent record.
+
+The profile feature is **not** required. When the product installs it, the
+credit is the `name` and `surname` on the developer's `UserProfile`, read
+through `UserProfileService.get_by_user_id`. When it does not, or when the
+developer never filled the form in, the credit is `SPLENT MARKETPLACE`. It is
+never the email address, which would put a personal address on a permanent
+public record.
+
+A SPLENT profile holds a name and a surname and nothing else, so that is all
+that is sent. There is no affiliation and no ORCID to send.
+
 ## Commands
 
 ```bash
+splent db:seed
 splent feature:spl_registry import-catalog [--path ...] [--owner email] [--dry-run]
 splent feature:spl_registry list
 splent feature:spl_registry stuck [--hours 1]
 splent feature:spl_registry settle <spl> <version> [--doi ...] [--note ...]
 splent feature:spl_registry set-owner <spl> <email>
+splent feature:spl_registry visibility <spl> public|withdrawn
 ```
 
-`import-catalog` reads the `metadata.toml` files of `splent_catalog` into the
-registry so nothing is lost when that directory is deleted. It is idempotent.
+`splent db:seed` runs `SplRegistrySeeder`, which **carries the three
+`splent_catalog` lines as data**: their name, description, mirror, DOI and file
+name are written out in `seeders.py`. That is the copy that survives the
+directory being deleted, and it is what rebuilds the registry on a fresh
+database. `import-catalog` does the same job by *reading* the directory, so use
+it for the one-off migration while `splent_catalog` is still on disk and the
+seeder from then on. Both are idempotent.
+
+Neither records a content digest for the lines it brings in. The digest is the
+idempotency key, and a release carrying one is the registry promising these
+exact bytes are what that DOI serves. Nothing has compared them, and one of the
+three does not even point at the file sitting next to it
+(`sample_splent_spl` serves `sample_splent_app.uvl`), so the digest is left
+empty and the local one is recorded as a note instead.
+
 Imported lines arrive with **no owner**, which is what stops any authenticated
 developer from publishing to them; `set-owner` hands one over.
 
 ## Requires
 
-`auth` (the User the owner and publisher point at), `apikeys` (the `write_spl`
-Bearer token) and `profile` (the author attached to a publication, taken server
-side, never from a request field). Without a profile name the author is
-`SPLENT MARKETPLACE`.
+`auth` (the User an owner and a publisher point at) and `apikeys` (the
+`write_spl` Bearer token the publishing endpoint is guarded by).
+
+`profile` is **optional**. It improves the credit on a publication and the name
+shown on the public page, and the feature works without it.
+
+## Tests
+
+```bash
+splent feature:test splent_feature_spl_registry
+```
+
+Unit, integration and functional. The suite never reaches UVLHub: the conftest
+replaces the four relay calls **and** the HTTP client underneath them, and it
+does so through its own `MonkeyPatch` rather than the shared fixture. That last
+detail is not decoration. While the shared fixture was used, a single
+`monkeypatch.undo()` inside a test restored the real relay along with the real
+`UVLHUB_API_KEY`, and a test run minted a permanent DOI on production Zenodo.
+Publishing is irreversible, so the guard has to be one a test cannot lift.

@@ -91,9 +91,15 @@ def test_presence_and_alternative_groups_are_read():
     "label, text",
     [
         ("space indentation", "features\n  root\n    mandatory\n      a\n"),
-        ("a namespace header", "namespace Demo\n\nfeatures\n\troot\n\t\tmandatory\n\t\t\ta\n"),
+        (
+            "a namespace header",
+            "namespace Demo\n\nfeatures\n\troot\n\t\tmandatory\n\t\t\ta\n",
+        ),
         ("a comment line", "features\n\t// the root\n\troot\n\t\tmandatory\n\t\t\ta\n"),
-        ("a trailing comment", "features\n\troot // the root\n\t\tmandatory\n\t\t\ta\n"),
+        (
+            "a trailing comment",
+            "features\n\troot // the root\n\t\tmandatory\n\t\t\ta\n",
+        ),
         ("blank lines", "features\n\n\troot\n\n\t\tmandatory\n\n\t\t\ta\n"),
         ("a cardinality group", "features\n\troot\n\t\t[1..2]\n\t\t\ta\n\t\t\tb\n"),
         ("an or group", "features\n\troot\n\t\tor\n\t\t\ta\n\t\t\tb\n"),

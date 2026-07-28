@@ -8,6 +8,7 @@ product's Flask app context::
     splent feature:spl_registry stuck
     splent feature:spl_registry settle <spl> <version> [--doi ...]
     splent feature:spl_registry set-owner <spl> <email>
+    splent feature:spl_registry visibility <spl> public|withdrawn
 """
 
 from __future__ import annotations
@@ -30,8 +31,14 @@ from splent_io.splent_feature_spl_registry.models import (
     SplRelease,
     utcnow,
 )
-from splent_io.splent_feature_spl_registry.services import SplRegistryService
-from splent_io.splent_feature_spl_registry.uvl import UvlSyntaxError, parse_uvl_structure
+from splent_io.splent_feature_spl_registry.services import (
+    RegistryError,
+    SplRegistryService,
+)
+from splent_io.splent_feature_spl_registry.uvl import (
+    UvlSyntaxError,
+    parse_uvl_structure,
+)
 from splent_framework.db import db
 
 DEFAULT_CATALOG = "/workspace/splent_catalog"
@@ -67,13 +74,18 @@ def _read_metadata(metadata_path: Path) -> dict:
 def import_catalog(path, owner, dry_run):
     """Move splent_catalog into the registry.
 
-    splent_catalog is a handful of metadata.toml files: a name, a description
-    and a DOI pointer per product line. That is exactly what the Spl table
-    holds, so this reads them and writes the rows, and the directory can then
-    be deleted without losing anything.
+    splent_catalog is a handful of metadata.toml files, each holding a name, a
+    description and a DOI pointer for one product line. That is exactly what
+    the Spl table holds, so this reads them and writes the rows, and the
+    directory can then be deleted without losing anything.
 
-    Runs as many times as you like: a line that is already registered is
+    Runs as many times as you like. A line that is already registered is
     updated, never duplicated.
+
+    This command reads the directory, so it stops working the day the directory
+    goes. What replaces it is `splent db:seed`, whose SplRegistrySeeder carries
+    the same three lines as data. Use this one while splent_catalog is still
+    there and the seeder afterwards.
     """
     catalog = _catalog_path(path)
     if not catalog.is_dir():
@@ -138,6 +150,7 @@ def import_catalog(path, owner, dry_run):
         spl.latest_doi = pointer["doi"]
         spl.latest_file = pointer["file"]
         spl.state = SPL_PUBLISHED if pointer["doi"] else SPL_DRAFT
+        spl.listed = True
         if pointer["doi"] and not spl.latest_version:
             spl.latest_version = 1
         db.session.flush()
@@ -185,26 +198,45 @@ def _import_release(spl: Spl, local_uvl: Path, pointer: dict) -> None:
     Marked as imported rather than verified: this content was published before
     the registry existed and nothing here checked it against the DOI. Calling
     it verified would be a claim nobody made.
+
+    The digest is left EMPTY, and that is the part worth being careful about.
+    ``content_sha256`` is the idempotency key: a release carrying one is the
+    registry promising that these exact bytes are what that DOI serves, and
+    answering a later publication of them with this DOI instead of minting a
+    new one. Nothing here has downloaded the DOI to check. Worse, the local
+    working copy need not even be the published artifact: sample_splent_spl
+    points at ``sample_splent_app.uvl`` while the file on disk beside it is
+    ``sample_splent_spl.uvl``. Recording that file's digest would let a
+    developer publish genuinely different content and be handed this DOI for
+    it. The local digest is written into ``detail`` instead, where it informs
+    without deciding anything, and an empty digest is 0 characters where a real
+    one is 64, so it can never collide with a real payload.
     """
     if SplRelease.query.filter_by(spl_id=spl.id, version=1).first():
         return
 
-    digest, size = "", 0
+    note = "Imported from splent_catalog/metadata.toml."
+    size = 0
     if local_uvl.is_file():
         content = local_uvl.read_bytes()
-        digest, size = hashlib.sha256(content).hexdigest(), len(content)
+        size = len(content)
+        note += (
+            f" The local working copy {local_uvl.name} was "
+            f"sha256 {hashlib.sha256(content).hexdigest()}, unverified against "
+            "the DOI."
+        )
 
     db.session.add(
         SplRelease(
             spl_id=spl.id,
             version=1,
             doi=pointer["doi"],
-            content_sha256=digest,
+            content_sha256="",
             size_bytes=size,
             filename=pointer["file"],
             state=RELEASE_PUBLISHED,
             verification=VERIFICATION_IMPORTED,
-            detail="Imported from splent_catalog/metadata.toml.",
+            detail=note,
             attempts=1,
             completed_at=utcnow(),
         )
@@ -223,7 +255,10 @@ def _resolve_owner(email: str) -> int:
 
 @click.command("list")
 def list_spls():
-    """Every product line in the registry, with its pointer."""
+    """Every product line in the registry, with its pointer.
+
+    Shows the withdrawn ones too, which is why it is a command and not the API.
+    """
     service = SplRegistryService()
     spls = service.list_spls()
     if not spls:
@@ -231,10 +266,39 @@ def list_spls():
         return
     for spl in spls:
         owner = service.publisher_label(spl.owner) or "the marketplace"
+        visibility = "listed" if spl.is_listed else "withdrawn"
         click.echo(
             f"  {spl.name:<20} v{spl.latest_version:<4} {spl.state:<10} "
-            f"{spl.latest_doi or '(no doi)':<26} owner={owner}"
+            f"{visibility:<10} {spl.latest_doi or '(no doi)':<26} owner={owner}"
         )
+
+
+@click.command("visibility")
+@click.argument("spl_name")
+@click.argument("value", type=click.Choice(["public", "withdrawn"]))
+def visibility(spl_name, value):
+    """Show a product line in the public index, or withdraw it from it.
+
+    A withdrawn line disappears from GET /api/v1/spls, from its own public page
+    and from GET /api/v1/spls/<name>, and the publishing endpoint stops
+    admitting that the name is taken: it answers a stranger the same 404 as a
+    name nobody ever registered, so the write path cannot be walked to find the
+    names the read path is hiding.
+
+    Nothing is deleted. Every release and every DOI stays where it is, because
+    a DOI is permanent whatever this marketplace advertises.
+    """
+    service = SplRegistryService()
+    spl = service.get_by_name(spl_name)
+    if spl is None:
+        click.secho(f"  No product line called {spl_name}.", fg="red")
+        raise SystemExit(1)
+    service.set_listed(spl, value == "public")
+    click.secho(
+        f"  {spl_name} is now {'in' if value == 'public' else 'out of'} the "
+        "public index.",
+        fg="green",
+    )
 
 
 @click.command("stuck")
@@ -294,7 +358,11 @@ def settle(spl_name, version, doi, note):
         click.secho(f"  {spl_name} has no release {version}.", fg="red")
         raise SystemExit(1)
 
-    service.settle_manually(release, doi=doi, note=note)
+    try:
+        service.settle_manually(release, doi=doi, note=note)
+    except RegistryError as exc:
+        click.secho(f"  {exc.message}", fg="red")
+        raise SystemExit(1) from exc
     if doi:
         click.secho(
             f"  {spl_name} v{version} recorded as published ({doi}).", fg="green"
@@ -325,4 +393,4 @@ def set_owner(spl_name, email):
     click.secho(f"  {spl_name} now belongs to {email}.", fg="green")
 
 
-cli_commands = [import_catalog, list_spls, stuck, settle, set_owner]
+cli_commands = [import_catalog, list_spls, stuck, settle, set_owner, visibility]

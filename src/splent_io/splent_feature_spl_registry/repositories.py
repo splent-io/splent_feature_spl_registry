@@ -3,8 +3,21 @@
 Every quota count in here is a SQL ``COUNT``, never a number held in a Python
 variable. The marketplace runs several workers, each with its own memory, so an
 in-process counter would multiply the real allowance by the worker count and
-would reset on every deploy. A COUNT over the append only release table gives
-the same answer from every worker.
+would reset on every deploy. A COUNT in SQL gives the same answer from every
+worker.
+
+WHAT is counted matters as much as where. The quotas bound the marketplace's
+single UVLHub key, so they count ``SplKeyCall`` rows, one of which is written
+each time that key is about to be used. They used to count ``SplRelease`` rows,
+which is a different question with a different answer: a model UVLHub refuses
+is re-armed in place when it is sent again, exactly one row exists however many
+times the relay ran, and every ceiling stayed frozen at 1. Counting the calls
+counts the calls.
+
+Being in SQL is also not the same as being safe under concurrency. A COUNT is a
+snapshot read and the row that would change it is written later, so the two are
+serialised by :mod:`splent_io.splent_feature_spl_registry.gate` rather than by
+hope.
 """
 
 from __future__ import annotations
@@ -15,6 +28,7 @@ from splent_io.splent_feature_spl_registry.models import (
     RELEASE_PUBLISHED,
     RELEASE_RESERVED,
     Spl,
+    SplKeyCall,
     SplRelease,
     window_start,
 )
@@ -28,10 +42,21 @@ class SplRepository(BaseRepository):
     def get_by_name(self, name: str) -> Spl | None:
         if not name:
             return None
-        return self.session.scalars(select(Spl).where(Spl.name == name).limit(1)).first()
+        return self.session.scalars(
+            select(Spl).where(Spl.name == name).limit(1)
+        ).first()
 
     def list_all(self) -> list[Spl]:
+        """Every row, listed or not. For administrators only."""
         return list(self.session.scalars(select(Spl).order_by(Spl.name.asc())).all())
+
+    def list_listed(self) -> list[Spl]:
+        """The public index. The only listing an unauthenticated caller sees."""
+        return list(
+            self.session.scalars(
+                select(Spl).where(Spl.listed.is_(True)).order_by(Spl.name.asc())
+            ).all()
+        )
 
     def list_for_owner(self, user_id: int) -> list[Spl]:
         return list(
@@ -130,10 +155,31 @@ class SplReleaseRepository(BaseRepository):
             ).all()
         )
 
+
+class SplKeyCallRepository(BaseRepository):
+    """The ledger of what has been spent of the one shared UVLHub key.
+
+    Written once per relay invocation and never touched again, so every count
+    below is the number of calls actually made in the window, whatever they
+    settled as and however many of them share a release row.
+    """
+
+    def __init__(self):
+        super().__init__(SplKeyCall)
+
+    def record(self, spl_id: int, release_id, user_id) -> SplKeyCall:
+        """Write down that the key is about to be used. Never conditional."""
+        return self.create(
+            spl_id=spl_id,
+            release_id=release_id,
+            user_id=user_id,
+            commit=False,
+        )
+
     # ── Quota counts, all in SQL ──────────────────────────────────────
 
     def count_recent(self, hours: int) -> int:
-        """Every release attempt in the window, whoever made it.
+        """Every call made on the key in the window, by anybody.
 
         This is the ceiling that bounds the single marketplace key: the most
         the whole world can spend of it in one window.
@@ -141,18 +187,18 @@ class SplReleaseRepository(BaseRepository):
         return self._count(hours)
 
     def count_recent_for_user(self, user_id: int, hours: int) -> int:
-        return self._count(hours, SplRelease.published_by_id == user_id)
+        return self._count(hours, SplKeyCall.user_id == user_id)
 
     def count_recent_for_spl(self, spl_id: int, hours: int) -> int:
-        return self._count(hours, SplRelease.spl_id == spl_id)
+        return self._count(hours, SplKeyCall.spl_id == spl_id)
 
     def _count(self, hours: int, *conditions) -> int:
-        # Every row counts, whatever it settled as. A refused release still
-        # cost a call on the shared key, so it still spends the allowance;
+        # Every call counts, whatever came of it. A refused upload still spent
+        # a call on the shared key, so it still spends the allowance;
         # otherwise a broken model could be retried without limit.
         statement = (
             select(func.count())
-            .select_from(SplRelease)
-            .where(SplRelease.created_at >= window_start(hours), *conditions)
+            .select_from(SplKeyCall)
+            .where(SplKeyCall.created_at >= window_start(hours), *conditions)
         )
         return self.session.scalar(statement) or 0

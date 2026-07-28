@@ -7,7 +7,9 @@ to retry.
 """
 
 import io
-from unittest.mock import MagicMock
+from contextlib import contextmanager
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 from werkzeug.datastructures import FileStorage, MultiDict
@@ -58,6 +60,15 @@ def fake_spl(**overrides):
     spl.uvl_mirror = "uvlhub.io"
     spl.state = "draft"
     spl.latest_version = 0
+    # Set explicitly rather than left to the mock: is_listed decides between
+    # 403 and 404, and a MagicMock attribute is truthy, so a test that meant to
+    # exercise the withdrawn branch would silently exercise the other one.
+    spl.listed = True
+    spl.is_listed = True
+    # Same trap, and this one reaches the network. A line with a DOI and no
+    # dataset id is versioned onto whatever UVLHub says that DOI belongs to,
+    # so a truthy mock here would send every test down the lookup path.
+    spl.latest_doi = ""
     for key, value in overrides.items():
         setattr(spl, key, value)
     return spl
@@ -90,22 +101,41 @@ def user(user_id=7, email="owner@example.com"):
 
 @pytest.fixture
 def service(test_app):
-    """A service whose two repositories are mocks, inside an app context.
+    """A service whose three repositories are mocks, inside an app context.
 
     The app is there only so app.config and the service locator resolve. Not a
     single query or request leaves this test.
+
+    The publishing gate is replaced by a plain pass through. It is the one
+    piece of this service that does talk to the database, on its own
+    connection, and what it serialises cannot be observed from a single
+    threaded test anyway. What it does inside the gate is tested here; that the
+    gate holds is tested at the integration level, where there is a real
+    database to hold it against.
     """
     with test_app.app_context():
         instance = SplRegistryService()
         instance.repository = MagicMock()
         instance.releases = MagicMock()
+        instance.key_calls = MagicMock()
         instance.releases.next_version.return_value = 1
         instance.releases.get_by_content.return_value = None
-        instance.releases.count_recent.return_value = 0
-        instance.releases.count_recent_for_user.return_value = 0
-        instance.releases.count_recent_for_spl.return_value = 0
+        # The ceilings count calls on the shared key, not release rows.
+        instance.key_calls.count_recent.return_value = 0
+        instance.key_calls.count_recent_for_user.return_value = 0
+        instance.key_calls.count_recent_for_spl.return_value = 0
         instance.repository.count_for_owner.return_value = 0
-        yield instance
+        with patch(
+            "splent_io.splent_feature_spl_registry.services.publishing_gate",
+            _open_gate,
+        ):
+            yield instance
+
+
+@contextmanager
+def _open_gate(_session, _timeout=0):
+    """A gate that is always free. See the ``service`` fixture."""
+    yield
 
 
 # ── Validation, in cost order ────────────────────────────────────────
@@ -235,7 +265,7 @@ def test_the_kill_switch_closes_publishing(service):
 def test_the_kill_switch_leaves_reading_alone(service):
     from flask import current_app
 
-    service.repository.list_all.return_value = []
+    service.repository.list_listed.return_value = []
     current_app.config["SPL_REGISTRY_PUBLISHING_ENABLED"] = False
     try:
         assert service.index_payload() == {"total": 0, "spls": []}
@@ -286,6 +316,102 @@ def test_a_blocked_line_is_refused(service):
     assert caught.value.code == "spl_blocked"
 
 
+# ── 403 or 404, never an oracle ──────────────────────────────────────
+#
+# A 403 admits the name is taken. That is free to admit about a line anybody
+# can already read in GET /api/v1/spls, and is a disclosure about one the read
+# path is hiding. So the two answers follow the listing, and nothing else.
+
+
+@pytest.mark.parametrize(
+    "overrides, code",
+    [
+        ({"owner_id": 99}, "not_owner"),
+        ({"owner_id": None}, "no_owner"),
+        ({"state": SPL_BLOCKED}, "spl_blocked"),
+    ],
+)
+def test_a_listed_line_admits_it_is_taken(service, overrides, code):
+    service.repository.get_by_name.return_value = fake_spl(**overrides)
+
+    with pytest.raises(RegistryError) as caught:
+        service.publish_release("demo_spl", upload(), user(user_id=7))
+
+    assert caught.value.status == 403
+    assert caught.value.code == code
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"owner_id": 99}, {"owner_id": None}, {"state": SPL_BLOCKED}],
+)
+def test_a_withdrawn_line_answers_as_if_it_did_not_exist(service, overrides):
+    """Every refusal about a withdrawn line collapses into the same 404."""
+    service.repository.get_by_name.return_value = fake_spl(
+        listed=False, is_listed=False, **overrides
+    )
+
+    with pytest.raises(RegistryError) as caught:
+        service.publish_release("demo_spl", upload(), user(user_id=7))
+
+    assert caught.value.status == 404
+    assert caught.value.code == "unknown_spl"
+
+
+def test_the_withdrawn_refusal_is_the_unknown_one_word_for_word(service):
+    """Indistinguishable means indistinguishable, down to the payload.
+
+    A different wording, a different code or an extra field would hand back
+    exactly the bit the 404 exists to withhold.
+    """
+    service.repository.get_by_name.return_value = fake_spl(
+        owner_id=99, listed=False, is_listed=False
+    )
+
+    with pytest.raises(RegistryError) as caught:
+        service.publish_release("demo_spl", upload(), user(user_id=7))
+
+    assert (
+        caught.value.to_payload() == service.unknown_spl_error("demo_spl").to_payload()
+    )
+
+
+def test_the_owner_of_a_withdrawn_line_can_still_publish_to_it(service, monkeypatch):
+    """Withdrawing hides a line from the world, it does not freeze its owner."""
+    service.repository.get_by_name.return_value = fake_spl(
+        owner_id=7, listed=False, is_listed=False
+    )
+    published = fake_release(doi="10.5072/zenodo.1", state=RELEASE_PUBLISHED)
+    service.releases.create.return_value = published
+    service.releases.update.return_value = published
+    _stub_publish(monkeypatch, served=VALID_UVL.encode("utf-8"))
+
+    result = service.publish_release("demo_spl", upload(), user(user_id=7))
+
+    assert result["doi"] == "10.5072/zenodo.1"
+
+
+def test_the_public_index_leaves_out_withdrawn_lines(service):
+    """One flag, and the listing is the side that defines it."""
+    service.repository.list_listed.return_value = [fake_spl()]
+
+    service.index_payload()
+
+    service.repository.list_listed.assert_called_once()
+    service.repository.list_all.assert_not_called()
+
+
+def test_a_withdrawn_line_is_not_readable_by_name(service):
+    service.repository.get_by_name.return_value = fake_spl(
+        listed=False, is_listed=False
+    )
+
+    assert service.get_public_by_name("demo_spl") is None
+    with pytest.raises(RegistryError) as caught:
+        service.require_public_by_name("demo_spl")
+    assert caught.value.status == 404
+
+
 def test_a_new_line_is_claimed_by_its_first_publisher(service, monkeypatch):
     service.repository.get_by_name.return_value = None
     service.repository.create.return_value = fake_spl(owner_id=7)
@@ -332,7 +458,7 @@ def test_each_quota_stops_a_release_before_anything_is_reserved(
     service.repository.get_by_name.return_value = fake_spl()
     original = current_app.config.get(setting)
     current_app.config[setting] = 3
-    getattr(service.releases, counter).return_value = 3
+    getattr(service.key_calls, counter).return_value = 3
     try:
         with pytest.raises(RegistryError) as caught:
             service.publish_release("demo_spl", upload(), user())
@@ -343,6 +469,53 @@ def test_each_quota_stops_a_release_before_anything_is_reserved(
     assert caught.value.status == 429
     assert caught.value.extra["retry_after"] > 0
     service.releases.create.assert_not_called()
+
+
+def test_being_over_quota_leaves_no_product_line_behind(service):
+    """A refused publication must not squat the name it was refused for.
+
+    An earlier draft created the line before counting the quotas, so a caller
+    who was over their allowance still walked away holding the name, and having
+    spent one of the few product lines they are allowed to own on nothing.
+    """
+    from flask import current_app
+
+    service.repository.get_by_name.return_value = None
+    original = current_app.config.get("SPL_REGISTRY_MAX_RELEASES_TOTAL")
+    current_app.config["SPL_REGISTRY_MAX_RELEASES_TOTAL"] = 3
+    service.key_calls.count_recent.return_value = 3
+    try:
+        with pytest.raises(RegistryError) as caught:
+            service.publish_release("demo_spl", upload(), user())
+    finally:
+        current_app.config["SPL_REGISTRY_MAX_RELEASES_TOTAL"] = original
+
+    assert caught.value.code == "quota_exceeded"
+    service.repository.create.assert_not_called()
+
+
+def test_republishing_published_bytes_is_free_of_quota(service):
+    """Re-sending what is already published does no work, so it costs nothing.
+
+    It sends nothing to UVLHub and mints nothing, so refusing it for being over
+    a ceiling would be charging a caller for a call nobody makes. An earlier
+    draft counted the quotas first and did exactly that.
+    """
+    from flask import current_app
+
+    service.repository.get_by_name.return_value = fake_spl()
+    service.releases.get_by_content.return_value = fake_release(
+        state=RELEASE_PUBLISHED, doi="10.5072/zenodo.1"
+    )
+    original = current_app.config.get("SPL_REGISTRY_MAX_RELEASES_TOTAL")
+    current_app.config["SPL_REGISTRY_MAX_RELEASES_TOTAL"] = 0
+    try:
+        result = service.publish_release("demo_spl", upload(), user())
+    finally:
+        current_app.config["SPL_REGISTRY_MAX_RELEASES_TOTAL"] = original
+
+    assert result["idempotent"] is True
+    assert result["doi"] == "10.5072/zenodo.1"
 
 
 def test_quotas_are_counted_in_sql_not_in_memory(service, monkeypatch):
@@ -359,9 +532,9 @@ def test_quotas_are_counted_in_sql_not_in_memory(service, monkeypatch):
     service.publish_release("demo_spl", upload(), user())
     service.publish_release("demo_spl", upload(), user())
 
-    assert service.releases.count_recent.call_count == 2
-    assert service.releases.count_recent_for_user.call_count == 2
-    assert service.releases.count_recent_for_spl.call_count == 2
+    assert service.key_calls.count_recent.call_count == 2
+    assert service.key_calls.count_recent_for_user.call_count == 2
+    assert service.key_calls.count_recent_for_spl.call_count == 2
 
 
 # ── The ordering: reserve before the irreversible call ───────────────
@@ -414,6 +587,41 @@ def test_the_dataset_id_is_recorded_before_the_doi_is_minted(service, monkeypatc
     assert seen == [[42]]
 
 
+def test_a_new_version_reserves_the_dataset_id_before_calling(service, monkeypatch):
+    """The versioning path has no later moment at which the id is learnt.
+
+    On a first release the id arrives from UVLHub's own upload response and is
+    written before the publish call. On a new version there is no such moment:
+    the id is already known, from the Spl row. An earlier draft wrote it only on
+    the first path, so a new-version call that never reported back left a
+    reserved row with nothing in it to look the publication up by, which is the
+    exact situation the reserve-first ordering exists to prevent.
+    """
+    service.repository.get_by_name.return_value = fake_spl(uvlhub_dataset_id=99)
+    service.releases.create.return_value = fake_release(version=2)
+    monkeypatch.setattr(
+        uvlhub, "new_version", _raiser(uvlhub.UvlhubUnavailable("timed out"))
+    )
+
+    with pytest.raises(RegistryError) as caught:
+        service.publish_release("demo_spl", upload(), user())
+
+    assert caught.value.code == "release_undetermined"
+    assert service.releases.create.call_args.kwargs["uvlhub_dataset_id"] == 99
+
+
+def test_a_first_release_reserves_with_no_dataset_id_because_there_is_none(
+    service, monkeypatch
+):
+    service.repository.get_by_name.return_value = fake_spl(uvlhub_dataset_id=None)
+    service.releases.create.return_value = fake_release()
+    _stub_publish(monkeypatch)
+
+    service.publish_release("demo_spl", upload(), user())
+
+    assert service.releases.create.call_args.kwargs["uvlhub_dataset_id"] is None
+
+
 def test_a_refusal_from_uvlhub_settles_the_row_as_failed(service, monkeypatch):
     service.repository.get_by_name.return_value = fake_spl()
     service.releases.create.return_value = fake_release()
@@ -444,11 +652,13 @@ def test_a_publish_that_never_answers_settles_as_undetermined(service, monkeypat
 
     assert caught.value.code == "release_undetermined"
     assert caught.value.status == 502
-    assert "Do NOT send it again" in caught.value.message
+    assert "Do not send it again" in caught.value.message
     assert _settled_state(service) == RELEASE_UNKNOWN
 
 
-def test_a_success_with_no_doi_in_it_is_undetermined_not_a_success(service, monkeypatch):
+def test_a_success_with_no_doi_in_it_is_undetermined_not_a_success(
+    service, monkeypatch
+):
     service.repository.get_by_name.return_value = fake_spl()
     service.releases.create.return_value = fake_release()
     monkeypatch.setattr(uvlhub, "upload", lambda *_a, **_kw: {"dataset_id": 42})
@@ -628,39 +838,131 @@ def test_a_failed_verification_download_says_unknown_not_mismatch(service, monke
     assert _verifications(service) == [VERIFICATION_UNKNOWN]
 
 
+def test_verification_switched_off_says_not_checked_rather_than_unknown(
+    service, monkeypatch
+):
+    """Two different things, and only one of them happened.
+
+    'Unknown' means a check ran and came back inconclusive. With verification
+    switched off no check ran at all, and the state that reads 'Not checked' is
+    pending. An earlier draft wrote unknown, which claimed a download that
+    never happened.
+    """
+    from flask import current_app
+
+    service.repository.get_by_name.return_value = fake_spl()
+    published = fake_release(doi="10.5072/zenodo.1", state=RELEASE_PUBLISHED)
+    service.releases.create.return_value = published
+    service.releases.update.return_value = published
+    _stub_publish(monkeypatch)
+    monkeypatch.setattr(
+        uvlhub, "fetch_published", _raiser(AssertionError("must not download"))
+    )
+
+    current_app.config["SPL_REGISTRY_VERIFY_PUBLISHED"] = False
+    try:
+        service.publish_release("demo_spl", upload(), user())
+    finally:
+        current_app.config["SPL_REGISTRY_VERIFY_PUBLISHED"] = True
+
+    assert _verifications(service) == []
+
+
+# ── Settling an undetermined release by hand ─────────────────────────
+
+
+def test_a_published_release_cannot_be_resettled(service):
+    """The one destructive operation, refused.
+
+    Settling writes a DOI onto a release. Pointed at a release that already
+    carries one, it would overwrite a permanent public record from a typed
+    argument, in a feature whose every other write is an append.
+    """
+    with pytest.raises(RegistryError) as caught:
+        service.settle_manually(
+            fake_release(state=RELEASE_PUBLISHED, doi="10.5072/zenodo.1"),
+            doi="10.5072/zenodo.9",
+        )
+
+    assert caught.value.code == "already_settled"
+    assert caught.value.status == 409
+    service.releases.update.assert_not_called()
+
+
+def test_an_undetermined_release_settles_with_the_doi_that_was_found(service):
+    service.repository.get_by_id.return_value = fake_spl()
+
+    service.settle_manually(
+        fake_release(state=RELEASE_UNKNOWN, version=3), doi="10.5072/zenodo.7"
+    )
+
+    settled = service.releases.update.call_args.kwargs
+    assert settled["state"] == RELEASE_PUBLISHED
+    assert settled["doi"] == "10.5072/zenodo.7"
+
+
+def test_settling_with_no_doi_frees_the_bytes_to_be_sent_again(service):
+    """Nothing was minted, so the release becomes the one retryable state."""
+    service.settle_manually(fake_release(state=RELEASE_UNKNOWN, version=3))
+
+    assert service.releases.update.call_args.kwargs["state"] == RELEASE_FAILED
+
+
 # ── Authorship ───────────────────────────────────────────────────────
 
 
 def test_the_author_comes_from_the_publishers_profile(service, monkeypatch):
-    profile = MagicMock()
-    profile.to_author.return_value = {
-        "name": "Ada Lovelace",
-        "affiliation": "Analytical Engine",
-        "orcid": "0000-0002-1825-0097",
-    }
-    _stub_profile(monkeypatch, profile)
+    """The real profile API, not an invented one.
 
-    assert service.author_for(user()) == {
-        "name": "Ada Lovelace",
-        "affiliation": "Analytical Engine",
-        "orcid": "0000-0002-1825-0097",
-    }
+    splent-io/splent_feature_profile v1.5.7 registers UserProfileService and
+    exposes get_by_user_id(user_id), over a UserProfile carrying user_id, name
+    and surname. An earlier draft of this feature called display_name() and
+    to_author(), neither of which exists, so every call threw, every throw was
+    swallowed by the surrounding except, and the author silently came out as
+    the marketplace no matter whose profile it was.
+    """
+    _stub_profile(monkeypatch, _profile("Ada", "Lovelace"))
+
+    assert service.author_for(user()) == {"name": "Ada Lovelace"}
+
+
+def test_the_author_carries_a_name_and_nothing_else(service, monkeypatch):
+    """A SPLENT profile holds a name and a surname. There is no more to send.
+
+    Affiliation and ORCID were in the draft's author dictionary and are in no
+    SPLENT profile. Sending empty ones is noise; filling them in from anywhere
+    would be inventing facts onto a permanent record.
+    """
+    _stub_profile(monkeypatch, _profile("Ada", "Lovelace"))
+
+    assert set(service.author_for(user())) == {"name"}
+
+
+def test_half_a_profile_still_credits_the_person(service, monkeypatch):
+    """A surname nobody filled in is not a reason to drop the name."""
+    _stub_profile(monkeypatch, _profile("Ada", ""))
+
+    assert service.author_for(user()) == {"name": "Ada"}
 
 
 def test_an_empty_profile_credits_the_marketplace(service, monkeypatch):
-    profile = MagicMock()
-    profile.to_author.return_value = {"name": "", "affiliation": "", "orcid": ""}
-    _stub_profile(monkeypatch, profile)
+    _stub_profile(monkeypatch, _profile("", ""))
 
-    assert service.author_for(user()) == {
-        "name": DEFAULT_AUTHOR,
-        "affiliation": "",
-        "orcid": "",
-    }
+    assert service.author_for(user()) == {"name": DEFAULT_AUTHOR}
 
 
-def test_a_missing_profile_credits_the_marketplace(service, monkeypatch):
+def test_a_user_with_no_profile_row_credits_the_marketplace(service, monkeypatch):
+    """Profiles are installed but this developer never filled the form in."""
     _stub_profile(monkeypatch, None)
+
+    assert service.author_for(user())["name"] == DEFAULT_AUTHOR
+
+
+def test_a_product_without_the_profile_feature_still_publishes(service, monkeypatch):
+    """spl_registry does not require profile, so an absent one is not an error."""
+    monkeypatch.setattr(
+        SplRegistryService, "_profile_service", staticmethod(lambda: None)
+    )
 
     assert service.author_for(user())["name"] == DEFAULT_AUTHOR
 
@@ -676,13 +978,7 @@ def test_the_author_is_never_the_email_address(service, monkeypatch):
 
 
 def test_the_author_sent_to_uvlhub_is_the_resolved_one(service, monkeypatch):
-    profile = MagicMock()
-    profile.to_author.return_value = {
-        "name": "Grace Hopper",
-        "affiliation": "Yale",
-        "orcid": "",
-    }
-    _stub_profile(monkeypatch, profile)
+    _stub_profile(monkeypatch, _profile("Grace", "Hopper"))
     service.repository.get_by_name.return_value = fake_spl()
     service.releases.create.return_value = fake_release()
     seen = {}
@@ -701,19 +997,44 @@ def test_the_author_sent_to_uvlhub_is_the_resolved_one(service, monkeypatch):
 
     service.publish_release("demo_spl", upload(), user())
 
-    assert seen["authors"] == [
-        {"name": "Grace Hopper", "affiliation": "Yale", "orcid": ""}
-    ]
+    assert seen["authors"] == [{"name": "Grace Hopper"}]
 
 
 def test_a_broken_profile_service_does_not_stop_a_release(service, monkeypatch):
     broken = MagicMock()
-    broken.get.side_effect = RuntimeError("the profile feature is having a day")
+    broken.get_by_user_id.side_effect = RuntimeError(
+        "the profile feature is having a day"
+    )
     monkeypatch.setattr(
         SplRegistryService, "_profile_service", staticmethod(lambda: broken)
     )
 
     assert service.author_for(user())["name"] == DEFAULT_AUTHOR
+
+
+# ── The public label of a person ─────────────────────────────────────
+
+
+def test_a_publisher_is_named_by_their_profile(service, monkeypatch):
+    _stub_profile(monkeypatch, _profile("Ada", "Lovelace"))
+
+    assert service.publisher_label(user()) == "Ada Lovelace"
+
+
+def test_a_publisher_without_a_profile_is_named_by_their_local_part(
+    service, monkeypatch
+):
+    """The listing of a published line is public, so the address never is."""
+    _stub_profile(monkeypatch, None)
+
+    label = service.publisher_label(user(email="secret.person@example.com"))
+
+    assert label == "secret.person"
+    assert "@" not in label
+
+
+def test_nobody_is_labelled_as_nothing(service):
+    assert service.publisher_label(None) == ""
 
 
 # ── Helpers ──────────────────────────────────────────────────────────
@@ -749,9 +1070,21 @@ def _stub_publish(monkeypatch, served=b""):
     monkeypatch.setattr(uvlhub, "fetch_published", lambda *_a, **_kw: served)
 
 
+def _profile(name, surname):
+    """A stand in for splent_feature_profile's UserProfile.
+
+    That model carries user_id, name and surname, and nothing else about a
+    person. SimpleNamespace rather than MagicMock on purpose: a MagicMock
+    answers every attribute, so it would pass whatever the code asked it for
+    and hide exactly the kind of mistake this file exists to catch.
+    """
+    return SimpleNamespace(user_id=7, name=name, surname=surname)
+
+
 def _stub_profile(monkeypatch, profile):
+    """Stand in for UserProfileService, whose reader is get_by_user_id."""
     resolved = MagicMock()
-    resolved.get.return_value = profile
+    resolved.get_by_user_id.return_value = profile
     monkeypatch.setattr(
         SplRegistryService, "_profile_service", staticmethod(lambda: resolved)
     )
@@ -781,3 +1114,73 @@ def _verifications(service):
         for call in service.releases.update.call_args_list
         if "verification" in call.kwargs and "state" not in call.kwargs
     ]
+
+
+# ── The arming switch ────────────────────────────────────────────────
+
+
+def test_publishing_is_off_unless_something_arms_it(monkeypatch):
+    """The relay defaults to disarmed, and that is the whole point.
+
+    It used to default to on, so a development marketplace was armed against
+    production the moment anything put a key in the environment, and the
+    framework's load_dotenv() at import is enough to do that from the workspace
+    .env even when the container itself carries no key. Combined with a public
+    token endpoint, seeded credentials and auto-claiming of any free name, that
+    is anyone who can reach the dev app minting permanent DOIs on the owner's
+    account.
+    """
+    from splent_io.splent_feature_spl_registry.config import inject_config
+
+    monkeypatch.delenv("SPL_REGISTRY_PUBLISHING_ENABLED", raising=False)
+    app = SimpleNamespace(config={})
+
+    inject_config(app)
+
+    assert app.config["SPL_REGISTRY_PUBLISHING_ENABLED"] is False
+
+
+@pytest.mark.parametrize("value", ["true", "1", "yes", "on"])
+def test_the_switch_arms_the_relay_when_it_is_set(monkeypatch, value):
+    from splent_io.splent_feature_spl_registry.config import inject_config
+
+    monkeypatch.setenv("SPL_REGISTRY_PUBLISHING_ENABLED", value)
+    app = SimpleNamespace(config={})
+
+    inject_config(app)
+
+    assert app.config["SPL_REGISTRY_PUBLISHING_ENABLED"] is True
+
+
+def test_the_switch_is_declared_in_the_feature_contract():
+    """A kill switch nothing can see is a kill switch nobody uses.
+
+    config.py reads it through a _flag() helper, which `splent
+    feature:contract` cannot infer, so `splent feature:env` would never put it
+    in a generated .env and nobody reading the contract would know it exists.
+    """
+    import tomllib
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[5]
+    contract = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    env_vars = contract["tool"]["splent"]["contract"]["requires"]["env_vars"]
+
+    assert "SPL_REGISTRY_PUBLISHING_ENABLED" in env_vars
+    assert "UVLHUB_API_KEY" in env_vars
+
+
+def test_a_disarmed_marketplace_refuses_before_anything_else(service):
+    """Off, publishing answers 503 and every read path stays up."""
+    from flask import current_app
+
+    current_app.config["SPL_REGISTRY_PUBLISHING_ENABLED"] = False
+    try:
+        with pytest.raises(RegistryError) as caught:
+            service.publish_release("demo_spl", upload(), user())
+    finally:
+        current_app.config["SPL_REGISTRY_PUBLISHING_ENABLED"] = True
+
+    assert caught.value.code == "publishing_disabled"
+    assert caught.value.status == 503
+    service.releases.create.assert_not_called()

@@ -1,0 +1,583 @@
+"""The registry over HTTP, end to end.
+
+Three JSON endpoints and one page. What this level is for is the things only a
+real request can show: which status code comes back, what the body says, that
+the read path needs no account and the write path needs a token with a scope,
+and that a refusal about a withdrawn line is byte for byte the refusal about a
+name nobody registered.
+"""
+
+import io
+
+from splent_io.splent_feature_spl_registry.models import (
+    RELEASE_PUBLISHED,
+    SPL_BLOCKED,
+    Spl,
+    SplRelease,
+)
+from splent_framework.db import db
+
+SPLS_URL = "/api/v1/spls"
+PAGE_URL = "/marketplace/spls"
+
+
+def releases_url(name="demo_spl"):
+    return f"{SPLS_URL}/{name}/releases"
+
+
+def auth(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+def uvl_part(content, filename="demo_spl.uvl", field="file"):
+    if isinstance(content, str):
+        content = content.encode("utf-8")
+    return {field: (io.BytesIO(content), filename)}
+
+
+def post_release(client, token, content, name="demo_spl", **extra):
+    data = uvl_part(content)
+    data.update(extra)
+    return client.post(
+        releases_url(name),
+        headers=auth(token),
+        data=data,
+        content_type="multipart/form-data",
+    )
+
+
+# =====================================================================
+# GET /api/v1/spls
+# =====================================================================
+
+
+def test_the_index_needs_no_account(test_client, make_spl):
+    """The splent CLI and the index builder read this and have no account."""
+    make_spl(name="demo_spl", description="A line", latest_doi="10.5281/zenodo.1")
+
+    response = test_client.get(SPLS_URL)
+
+    assert response.status_code == 200
+    assert response.get_json()["total"] == 1
+
+
+def test_the_index_carries_everything_a_metadata_toml_carried(test_client, make_spl):
+    make_spl(
+        name="demo_spl",
+        description="Websites assembled from real content features",
+        uvl_mirror="uvlhub.io",
+        latest_doi="10.5281/zenodo.21610307",
+        latest_file="demo_spl.uvl",
+    )
+
+    body = test_client.get(SPLS_URL).get_json()
+
+    assert body["spls"][0]["name"] == "demo_spl"
+    assert body["spls"][0]["description"].startswith("Websites assembled")
+    assert body["spls"][0]["uvl"] == {
+        "mirror": "uvlhub.io",
+        "doi": "10.5281/zenodo.21610307",
+        "file": "demo_spl.uvl",
+    }
+
+
+def test_the_index_leaves_out_a_withdrawn_line(test_client, make_spl):
+    make_spl(name="public_spl", listed=True)
+    make_spl(name="withdrawn_spl", listed=False)
+
+    body = test_client.get(SPLS_URL).get_json()
+
+    assert [spl["name"] for spl in body["spls"]] == ["public_spl"]
+
+
+def test_an_empty_registry_is_an_empty_index_not_an_error(test_client):
+    response = test_client.get(SPLS_URL)
+
+    assert response.status_code == 200
+    assert response.get_json() == {"total": 0, "spls": []}
+
+
+# =====================================================================
+# GET /api/v1/spls/<name>
+# =====================================================================
+
+
+def test_one_line_is_served_with_its_release_history(test_client, make_spl, owner):
+    spl = make_spl(name="demo_spl", owner_id=owner.id, latest_doi="10.5281/zenodo.1")
+    with test_client.application.app_context():
+        db.session.add(
+            SplRelease(
+                spl_id=spl.id,
+                version=1,
+                content_sha256="a" * 64,
+                doi="10.5281/zenodo.1",
+                state=RELEASE_PUBLISHED,
+                published_by_id=owner.id,
+            )
+        )
+        db.session.commit()
+
+    body = test_client.get(f"{SPLS_URL}/demo_spl").get_json()
+
+    assert body["name"] == "demo_spl"
+    assert len(body["releases"]) == 1
+    assert body["releases"][0]["doi"] == "10.5281/zenodo.1"
+
+
+def test_a_line_nobody_registered_is_a_404(test_client):
+    response = test_client.get(f"{SPLS_URL}/no_such_spl")
+
+    assert response.status_code == 404
+    assert response.get_json()["code"] == "unknown_spl"
+
+
+def test_a_withdrawn_line_is_a_404_too(test_client, make_spl):
+    make_spl(name="demo_spl", listed=False)
+
+    response = test_client.get(f"{SPLS_URL}/demo_spl")
+
+    assert response.status_code == 404
+    assert response.get_json()["code"] == "unknown_spl"
+
+
+def test_a_publisher_is_named_without_their_address(test_client, make_spl, owner):
+    """A published line is public, and so is everything on its page."""
+    make_spl(name="demo_spl", owner_id=owner.id)
+
+    body = test_client.get(f"{SPLS_URL}/demo_spl").get_json()
+
+    assert body["owner"] == "owner"
+    assert "@" not in body["owner"]
+
+
+# =====================================================================
+# POST /api/v1/spls/<name>/releases — authentication
+# =====================================================================
+
+
+def test_publishing_without_a_token_is_refused(test_client, valid_uvl):
+    response = test_client.post(
+        releases_url(), data=uvl_part(valid_uvl), content_type="multipart/form-data"
+    )
+
+    assert response.status_code == 401
+
+
+def test_publishing_with_a_token_nobody_minted_is_refused(test_client, valid_uvl):
+    response = post_release(test_client, "splent_deadbeef", valid_uvl)
+
+    assert response.status_code == 403
+
+
+def test_a_token_without_the_write_scope_cannot_publish(
+    test_client, read_only_token, valid_uvl
+):
+    """read_spl reads. Publishing is the only thing that spends the key."""
+    response = post_release(test_client, read_only_token, valid_uvl)
+
+    assert response.status_code == 403
+    with test_client.application.app_context():
+        assert db.session.query(Spl).count() == 0
+
+
+def test_an_account_waiting_for_activation_cannot_publish(
+    test_client, pending_token, valid_uvl
+):
+    """Signing up is not the same as being let in.
+
+    Accounts made through /signup/ start inactive, and the refusal has to say
+    so, or the developer spends the afternoon regenerating a token that was
+    never the problem.
+    """
+    response = post_release(test_client, pending_token, valid_uvl)
+
+    assert response.status_code == 403
+    assert "not active" in response.get_json()["error"]
+
+
+# =====================================================================
+# POST /api/v1/spls/<name>/releases — publishing
+# =====================================================================
+
+
+def test_a_first_publication_answers_201_with_the_doi(
+    test_client, owner_token, valid_uvl, uvlhub_accepts
+):
+    response = post_release(test_client, owner_token, valid_uvl)
+
+    assert response.status_code == 201
+    body = response.get_json()
+    assert body["doi"] == "10.5072/zenodo.1"
+    assert body["version"] == 1
+    assert body["idempotent"] is False
+    assert body["uvl"]["file"] == "demo_spl.uvl"
+
+
+def test_the_same_model_again_answers_200_and_the_same_doi(
+    test_client, owner_token, valid_uvl, uvlhub_accepts
+):
+    """200 rather than 201, because nothing was created the second time."""
+    first = post_release(test_client, owner_token, valid_uvl)
+    again = post_release(test_client, owner_token, valid_uvl)
+
+    assert first.status_code == 201
+    assert again.status_code == 200
+    assert again.get_json()["idempotent"] is True
+    assert again.get_json()["doi"] == first.get_json()["doi"]
+    assert len(uvlhub_accepts["publishes"]) == 1
+
+
+def test_a_description_sent_with_the_release_reaches_the_index(
+    test_client, owner_token, valid_uvl, uvlhub_accepts
+):
+    post_release(
+        test_client, owner_token, valid_uvl, description="A line for the tests"
+    )
+
+    body = test_client.get(f"{SPLS_URL}/demo_spl").get_json()
+    assert body["description"] == "A line for the tests"
+
+
+def test_a_dataset_id_in_the_request_is_ignored(
+    test_client, owner_token, valid_uvl, uvlhub_accepts, make_spl, owner
+):
+    """The one field that must never be honoured.
+
+    UVLHub's ownership check passes for every dataset the marketplace key owns,
+    so an id read out of the request would be a way onto somebody else's model.
+    """
+    make_spl(name="demo_spl", owner_id=owner.id, uvlhub_dataset_id=7)
+
+    post_release(test_client, owner_token, valid_uvl, dataset_id="999")
+
+    assert uvlhub_accepts["new_versions"][0]["dataset_id"] == 7
+
+
+# =====================================================================
+# POST — 403 when the line is listed, 404 when it is not
+# =====================================================================
+
+
+def test_another_developers_listed_line_answers_403(
+    test_client, stranger_token, valid_uvl, make_spl, owner
+):
+    """Free to admit: anyone can read this name in GET /api/v1/spls."""
+    make_spl(name="demo_spl", owner_id=owner.id, listed=True)
+
+    response = post_release(test_client, stranger_token, valid_uvl)
+
+    assert response.status_code == 403
+    assert response.get_json()["code"] == "not_owner"
+
+
+def test_another_developers_withdrawn_line_answers_404(
+    test_client, stranger_token, valid_uvl, make_spl, owner
+):
+    make_spl(name="demo_spl", owner_id=owner.id, listed=False)
+
+    response = post_release(test_client, stranger_token, valid_uvl)
+
+    assert response.status_code == 404
+    assert response.get_json()["code"] == "unknown_spl"
+
+
+def test_the_withdrawn_answer_is_the_registrys_own_no_such_line_answer(
+    test_client, stranger_token, valid_uvl, make_spl, owner
+):
+    """The endpoint must not be an oracle for the names the index hides.
+
+    Writing to a withdrawn line answers exactly what reading a name the
+    registry will not talk about answers, down to the code and the wording. A
+    difference in either would hand back the one bit the 404 exists to
+    withhold, which is that the name is taken.
+
+    A name the registry has genuinely never seen answers 201 and gets claimed,
+    which is a different answer and therefore a distinguisher. It is bounded to
+    the caller's ceiling on product lines and costs a permanent, publicly
+    listed line with their name on it every time, and once that ceiling is
+    reached the two answers converge: see
+    ``test_probing_at_the_ceiling_cannot_tell_a_withdrawn_name_from_a_free_one``.
+    """
+    make_spl(name="demo_spl", owner_id=owner.id, listed=False)
+
+    written = post_release(test_client, stranger_token, valid_uvl)
+    read = test_client.get(f"{SPLS_URL}/no_such_spl")
+
+    assert written.status_code == read.status_code == 404
+    assert written.get_json()["code"] == read.get_json()["code"] == "unknown_spl"
+    assert (
+        written.get_json()["error"].replace("demo_spl", "no_such_spl")
+        == (read.get_json()["error"])
+    )
+
+
+def test_probing_at_the_ceiling_cannot_tell_a_withdrawn_name_from_a_free_one(
+    test_client, stranger_token, valid_uvl, make_spl, owner, stranger
+):
+    """The cheap version of the oracle, which used to work for ever.
+
+    Claim as many lines as the ceiling allows and the write path stops being
+    able to create anything. From then on every FREE name answered 429 from the
+    claim quota and every WITHDRAWN name answered 404 from the ownership check,
+    which ran before a single quota was counted. That is unlimited, side effect
+    free enumeration of exactly the names the public index is hiding.
+
+    A withdrawn line is now measured against the same ceilings a free name is,
+    in the same order, before it is refused. At the ceiling both answers are
+    the same bytes.
+    """
+    make_spl(name="withdrawn_spl", owner_id=owner.id, listed=False)
+    make_spl(name="held_spl", owner_id=stranger.id, listed=True)
+    test_client.application.config["SPL_REGISTRY_MAX_SPLS_PER_USER"] = 1
+    try:
+        on_free = post_release(
+            test_client,
+            stranger_token,
+            valid_uvl.replace("demo_spl", "free_spl"),
+            name="free_spl",
+        )
+        on_withdrawn = post_release(
+            test_client,
+            stranger_token,
+            valid_uvl.replace("demo_spl", "withdrawn_spl"),
+            name="withdrawn_spl",
+        )
+    finally:
+        test_client.application.config["SPL_REGISTRY_MAX_SPLS_PER_USER"] = 5
+
+    assert on_free.status_code == on_withdrawn.status_code == 429
+    assert on_free.get_json() == on_withdrawn.get_json()
+
+
+def test_a_blocked_line_answers_403_while_it_is_listed(
+    test_client, owner_token, valid_uvl, make_spl, owner
+):
+    make_spl(name="demo_spl", owner_id=owner.id, state=SPL_BLOCKED, listed=True)
+
+    response = post_release(test_client, owner_token, valid_uvl)
+
+    assert response.status_code == 403
+    assert response.get_json()["code"] == "spl_blocked"
+
+
+def test_a_line_with_no_owner_answers_403(
+    test_client, owner_token, valid_uvl, make_spl
+):
+    """The seeded lines arrive unowned and stay that way until handed over."""
+    make_spl(name="demo_spl", owner_id=None, listed=True)
+
+    response = post_release(test_client, owner_token, valid_uvl)
+
+    assert response.status_code == 403
+    assert response.get_json()["code"] == "no_owner"
+
+
+# =====================================================================
+# POST — validation, before anything reaches UVLHub
+# =====================================================================
+
+
+def test_a_request_with_no_file_is_refused(test_client, owner_token, uvlhub_accepts):
+    response = test_client.post(
+        releases_url(),
+        headers=auth(owner_token),
+        data={},
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "no_file"
+    assert uvlhub_accepts["uploads"] == []
+
+
+def test_two_files_are_refused(test_client, owner_token, valid_uvl, uvlhub_accepts):
+    response = test_client.post(
+        releases_url(),
+        headers=auth(owner_token),
+        data={
+            "file": (io.BytesIO(valid_uvl.encode()), "demo_spl.uvl"),
+            "uvl_file": (io.BytesIO(valid_uvl.encode()), "other.uvl"),
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "too_many_files"
+
+
+def test_a_file_name_with_a_path_in_it_is_refused(
+    test_client, owner_token, valid_uvl, uvlhub_accepts
+):
+    response = test_client.post(
+        releases_url(),
+        headers=auth(owner_token),
+        data={"file": (io.BytesIO(valid_uvl.encode()), "../../etc/passwd.uvl")},
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "bad_filename"
+    assert uvlhub_accepts["uploads"] == []
+
+
+def test_something_that_is_not_a_uvl_model_is_refused(
+    test_client, owner_token, uvlhub_accepts
+):
+    """UVLHub parses with flamapy before minting, so this never gets sent."""
+    response = post_release(test_client, owner_token, "just some prose, honestly")
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "invalid_uvl"
+    assert uvlhub_accepts["uploads"] == []
+
+
+def test_content_that_is_not_utf8_is_refused(test_client, owner_token, uvlhub_accepts):
+    response = post_release(test_client, owner_token, b"features\n\t\xff\xfe x\n")
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "not_utf8"
+
+
+def test_a_model_over_uvlhubs_own_cap_is_refused_here(
+    test_client, owner_token, uvlhub_accepts
+):
+    """1 MB is 1 MB on both sides, so nothing UVLHub would refuse is sent."""
+    response = post_release(test_client, owner_token, b"x" * (1024 * 1024 + 1))
+
+    assert response.status_code == 413
+    assert uvlhub_accepts["uploads"] == []
+
+
+def test_the_root_feature_has_to_be_the_line_name(
+    test_client, owner_token, valid_uvl, uvlhub_accepts
+):
+    response = post_release(test_client, owner_token, valid_uvl, name="other_spl")
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "root_mismatch"
+
+
+def test_a_malformed_line_name_is_refused(test_client, owner_token, valid_uvl):
+    response = post_release(test_client, owner_token, valid_uvl, name="Demo-Spl")
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "invalid_name"
+
+
+# =====================================================================
+# POST — quotas and the kill switch
+# =====================================================================
+
+
+def test_a_quota_answers_429_with_a_retry_after_header(
+    test_client, owner_token, valid_uvl, uvlhub_accepts
+):
+    test_client.application.config["SPL_REGISTRY_MAX_RELEASES_TOTAL"] = 0
+    try:
+        response = post_release(test_client, owner_token, valid_uvl)
+    finally:
+        test_client.application.config["SPL_REGISTRY_MAX_RELEASES_TOTAL"] = 100
+
+    assert response.status_code == 429
+    assert response.get_json()["code"] == "quota_exceeded"
+    assert int(response.headers["Retry-After"]) > 0
+
+
+def test_the_kill_switch_closes_publishing(
+    test_client, owner_token, valid_uvl, uvlhub_accepts
+):
+    test_client.application.config["SPL_REGISTRY_PUBLISHING_ENABLED"] = False
+    try:
+        response = post_release(test_client, owner_token, valid_uvl)
+    finally:
+        test_client.application.config["SPL_REGISTRY_PUBLISHING_ENABLED"] = True
+
+    assert response.status_code == 503
+    assert response.get_json()["code"] == "publishing_disabled"
+    assert uvlhub_accepts["uploads"] == []
+
+
+def test_the_kill_switch_leaves_every_read_path_up(test_client, make_spl):
+    """Pausing publication must not take the catalogue down with it."""
+    make_spl(name="demo_spl", latest_doi="10.5281/zenodo.1")
+    test_client.application.config["SPL_REGISTRY_PUBLISHING_ENABLED"] = False
+    try:
+        index = test_client.get(SPLS_URL)
+        detail = test_client.get(f"{SPLS_URL}/demo_spl")
+        page = test_client.get(f"{PAGE_URL}/demo_spl")
+    finally:
+        test_client.application.config["SPL_REGISTRY_PUBLISHING_ENABLED"] = True
+
+    assert index.status_code == 200
+    assert detail.status_code == 200
+    assert page.status_code == 200
+
+
+def test_a_marketplace_with_no_key_says_so_rather_than_failing_oddly(
+    test_client, owner_token, valid_uvl, monkeypatch
+):
+    monkeypatch.delenv("UVLHUB_API_KEY", raising=False)
+
+    response = post_release(test_client, owner_token, valid_uvl)
+
+    assert response.status_code == 503
+    assert response.get_json()["code"] == "publishing_disabled"
+
+
+# =====================================================================
+# GET /marketplace/spls/<name> — the public page
+# =====================================================================
+
+
+def test_the_public_page_renders_a_line_and_its_releases(test_client, make_spl, owner):
+    spl = make_spl(
+        name="demo_spl",
+        owner_id=owner.id,
+        description="A line for the tests",
+        latest_doi="10.5281/zenodo.1",
+        latest_version=1,
+    )
+    with test_client.application.app_context():
+        db.session.add(
+            SplRelease(
+                spl_id=spl.id,
+                version=1,
+                content_sha256="a" * 64,
+                doi="10.5281/zenodo.1",
+                state=RELEASE_PUBLISHED,
+                published_by_id=owner.id,
+            )
+        )
+        db.session.commit()
+
+    response = test_client.get(f"{PAGE_URL}/demo_spl")
+    page = response.get_data(as_text=True)
+
+    assert response.status_code == 200
+    assert "demo_spl" in page
+    assert "10.5281/zenodo.1" in page
+    assert "A line for the tests" in page
+
+
+def test_the_public_page_of_an_unknown_line_is_a_404_page(test_client):
+    response = test_client.get(f"{PAGE_URL}/no_such_spl")
+
+    assert response.status_code == 404
+    assert "no_such_spl" in response.get_data(as_text=True)
+
+
+def test_the_public_page_of_a_withdrawn_line_is_a_404_page(test_client, make_spl):
+    make_spl(name="demo_spl", listed=False)
+
+    response = test_client.get(f"{PAGE_URL}/demo_spl")
+
+    assert response.status_code == 404
+
+
+def test_a_line_with_no_releases_says_so_rather_than_breaking(test_client, make_spl):
+    make_spl(name="demo_spl")
+
+    response = test_client.get(f"{PAGE_URL}/demo_spl")
+
+    assert response.status_code == 200
+    assert "no releases yet" in response.get_data(as_text=True)

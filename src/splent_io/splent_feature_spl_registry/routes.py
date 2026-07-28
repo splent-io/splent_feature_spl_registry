@@ -47,7 +47,7 @@ def _layout() -> str:
 
 
 # =====================================================================
-# PUBLIC API — what the splent CLI and the index builder read
+# PUBLIC API, read by the splent CLI and the index builder
 # =====================================================================
 
 
@@ -64,16 +64,21 @@ def api_list_spls():
 
 @spl_registry_bp.route("/api/v1/spls/<name>", methods=["GET"])
 def api_get_spl(name):
-    """One product line, with its release history."""
+    """One product line, with its release history.
+
+    Only a listed line. A line an administrator has withdrawn answers exactly
+    what a name nobody registered answers, here and on the publishing endpoint
+    alike, so neither can be walked to discover the other's secrets.
+    """
     try:
-        spl = registry_service.require_by_name(name)
+        spl = registry_service.require_public_by_name(name)
     except RegistryError as exc:
         return _error(exc)
     return jsonify(registry_service.detail_payload(spl)), 200
 
 
 # =====================================================================
-# PUBLISHING — a splent token, never a UVLHub one
+# PUBLISHING, with a splent token and never a UVLHub one
 # =====================================================================
 
 
@@ -107,7 +112,7 @@ def api_create_release(name):
 def detail(name):
     """Every release of one product line, with its version, DOI, date and
     publisher."""
-    spl = registry_service.get_by_name(name)
+    spl = registry_service.get_public_by_name(name)
     if spl is None:
         return (
             render_template("spl_registry/not_found.html", layout=_layout(), name=name),

@@ -1,15 +1,34 @@
 from splent_framework.fixtures.fixtures import *  # noqa: F401,F403
 
+import os
+
 import pytest
+import requests
+from flask import has_app_context
+
+# The relay is armed on purpose or not at all: SPL_REGISTRY_PUBLISHING_ENABLED
+# defaults to false, precisely so that a marketplace nobody armed cannot spend
+# the shared key. A suite that exercises the write path is a deployment that
+# wants it on, so it says so, here, before the application is built. Set rather
+# than forced, so `SPL_REGISTRY_PUBLISHING_ENABLED=false pytest` still proves
+# the switch closes the path.
+os.environ.setdefault("SPL_REGISTRY_PUBLISHING_ENABLED", "true")
 
 from splent_io.splent_feature_apikeys.services import ApiTokenService
 from splent_io.splent_feature_auth.models import User
 from splent_io.splent_feature_spl_registry import uvlhub
+from splent_io.splent_feature_spl_registry.models import Spl
 from splent_framework.db import db
 
 OWNER_EMAIL = "owner@example.com"
 STRANGER_EMAIL = "stranger@example.com"
+PENDING_EMAIL = "pending@example.com"
 PASSWORD = "correct horse battery"
+
+# What a successful relay answers with, once. Kept here so the integration and
+# functional levels agree on the shape UVLHub returns.
+PUBLISHED_DOI = "10.5072/zenodo.1"
+NEW_VERSION_DOI = "10.5072/zenodo.2"
 
 # A valid model whose root feature is the SPL name the tests publish to.
 VALID_UVL = (
@@ -24,24 +43,65 @@ VALID_UVL = (
 )
 
 
-@pytest.fixture(autouse=True)
-def no_network(monkeypatch):
-    """No test ever reaches UVLHub.
+class _NoNetwork:
+    """Stands in for the requests module inside uvlhub, and refuses to work.
 
-    Every call the relay can make is replaced by one that fails loudly, so a
-    test that forgets to stub the one it exercises fails on that rather than on
-    somebody's network.
+    This is the floor. Whatever a test does to the four relay functions above
+    it, nothing in this suite can open a socket to UVLHub, because the object
+    the relay reaches for to do so is this one.
     """
+
+    # uvlhub catches requests.RequestException by attribute, so it has to be
+    # the real class or the except clause stops matching.
+    RequestException = requests.RequestException
+
+    def request(self, *_args, **_kwargs):
+        raise AssertionError(
+            "A test tried to reach UVLHub over the network. Publishing is "
+            "irreversible: a call that gets through mints a real, permanent DOI."
+        )
+
+    def get(self, *_args, **_kwargs):
+        return self.request()
+
+
+@pytest.fixture(autouse=True)
+def no_network():
+    """No test ever reaches UVLHub. Two layers, and the lower one is sealed.
+
+    The upper layer replaces the four calls the relay makes, so a test that
+    forgets to stub the one it exercises fails on that rather than on somebody's
+    network. The lower layer replaces the HTTP client underneath them.
+
+    The lower layer exists because the upper one was not enough. This fixture
+    used to take the shared `monkeypatch` fixture, which meant its patches
+    landed on the same undo stack as the test's own. A single
+    ``monkeypatch.undo()`` in a test therefore restored the REAL relay AND the
+    real UVLHUB_API_KEY from the environment, and the next publish in that test
+    went to uvlhub.io and minted a permanent DOI. Nothing can take a DOI back.
+
+    So this fixture now owns a private MonkeyPatch. A test undoing its own
+    patches cannot reach these, and the client swap means that even a test that
+    somehow restores upload() still cannot get a packet out.
+    """
+    guard = pytest.MonkeyPatch()
 
     def forbidden(*_args, **_kwargs):
         raise AssertionError("A test tried to call UVLHub for real.")
 
     for name in ("upload", "publish", "new_version", "lookup_doi", "fetch_published"):
-        monkeypatch.setattr(uvlhub, name, forbidden)
+        guard.setattr(uvlhub, name, forbidden)
+    guard.setattr(uvlhub, "requests", _NoNetwork())
     # A key has to look present, or the write path answers 503 before reaching
-    # anything worth testing.
-    monkeypatch.setenv("UVLHUB_API_KEY", "test-key-not-a-real-one")
-    yield
+    # anything worth testing. Never the real one.
+    guard.setenv("UVLHUB_API_KEY", "test-key-not-a-real-one")
+    # And never the real instance either, so a URL built from config cannot
+    # name production even in a message.
+    guard.setenv("UVLHUB_URL", "https://uvlhub.invalid")
+    try:
+        yield
+    finally:
+        guard.undo()
 
 
 def _create_user(app, email, active=True):
@@ -71,6 +131,16 @@ def stranger(test_client):
 
 
 @pytest.fixture(scope="function")
+def pending_developer(test_client):
+    """Signed up, still waiting for an administrator to activate the account.
+
+    Accounts created through /signup/ start here, and must not be able to
+    publish while they wait.
+    """
+    return _create_user(test_client.application, PENDING_EMAIL, active=False)
+
+
+@pytest.fixture(scope="function")
 def owner_token(test_client, owner):
     """A write_spl token for `owner`, as its plaintext."""
     return _mint(test_client.application, owner, ["read_spl", "write_spl"])
@@ -84,6 +154,17 @@ def stranger_token(test_client, stranger):
 @pytest.fixture(scope="function")
 def read_only_token(test_client, owner):
     return _mint(test_client.application, owner, ["read_spl"])
+
+
+@pytest.fixture(scope="function")
+def pending_token(test_client, pending_developer):
+    """A token minted before the account was deactivated, or by an admin.
+
+    Its existence is the point: the scope is right, the token is usable, and
+    the request still has to be refused because the person behind it is not
+    activated yet.
+    """
+    return _mint(test_client.application, pending_developer, ["read_spl", "write_spl"])
 
 
 def _mint(app, user, scopes):
@@ -101,3 +182,102 @@ def valid_uvl():
 def spl_name():
     """The name the fixture model's root feature carries."""
     return "demo_spl"
+
+
+# ── Rows in the real database ────────────────────────────────────────
+
+
+@pytest.fixture(scope="function")
+def make_spl(test_client):
+    """Write a product line straight into the database.
+
+    Used by the integration and functional levels, where the point is what the
+    database and the HTTP layer actually do rather than what a mock was told
+    to say.
+    """
+
+    def write(name, fields):
+        spl = Spl(name=name, **fields)
+        db.session.add(spl)
+        db.session.commit()
+        db.session.refresh(spl)
+        return spl
+
+    def build(name="demo_spl", **fields):
+        # Reuse the caller's app context when there is one. Opening a nested
+        # one would commit through a second session, and the outer session's
+        # transaction snapshot (MariaDB reads REPEATABLE READ) would never see
+        # the row, so the test would fail on a write that plainly succeeded.
+        if has_app_context():
+            return write(name, fields)
+        with test_client.application.app_context():
+            spl = write(name, fields)
+            db.session.expunge(spl)
+            return spl
+
+    return build
+
+
+@pytest.fixture(scope="function")
+def uvlhub_accepts(monkeypatch):
+    """A relay that works, and remembers what it was handed.
+
+    Returns the record, so a test can assert on the bytes and the dataset id
+    that actually reached the far side, which is the only place the
+    never-trust-the-request rule can be checked from.
+    """
+    # `fail` is how a test makes the relay misbehave and then behave again,
+    # without touching monkeypatch.undo(): undoing reaches the whole stack,
+    # including the fixture that keeps this suite off the network.
+    seen = {
+        "uploads": [],
+        "publishes": [],
+        "new_versions": [],
+        "served": None,
+        "fail": None,
+    }
+
+    def check():
+        if seen["fail"] is not None:
+            raise seen["fail"]
+
+    def upload(content, filename, title, description, authors=None):
+        check()
+        seen["uploads"].append(
+            {
+                "content": content,
+                "filename": filename,
+                "title": title,
+                "description": description,
+                "authors": authors,
+            }
+        )
+        seen["served"] = content
+        return {"dataset_id": 42}
+
+    def publish(dataset_id):
+        check()
+        seen["publishes"].append(dataset_id)
+        return {
+            "doi": PUBLISHED_DOI,
+            "dataset_id": dataset_id,
+            "files": [{"name": "demo_spl.uvl", "raw_url": "https://uvlhub/raw"}],
+        }
+
+    def new_version(dataset_id, content, filename):
+        check()
+        seen["new_versions"].append({"dataset_id": dataset_id, "content": content})
+        seen["served"] = content
+        return {
+            "doi": NEW_VERSION_DOI,
+            "dataset_id": dataset_id,
+            "files": [{"name": filename, "raw_url": "https://uvlhub/raw"}],
+        }
+
+    monkeypatch.setattr(uvlhub, "upload", upload)
+    monkeypatch.setattr(uvlhub, "publish", publish)
+    monkeypatch.setattr(uvlhub, "new_version", new_version)
+    # Verification downloads whatever was last sent, so a normal publication
+    # comes out verified rather than mismatched.
+    monkeypatch.setattr(uvlhub, "fetch_published", lambda *_a, **_kw: seen["served"])
+    return seen

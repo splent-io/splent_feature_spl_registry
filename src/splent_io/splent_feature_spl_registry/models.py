@@ -5,7 +5,7 @@ and where its published UVL model lives. The registry stores a POINTER to the
 model (mirror, DOI, file name) and never the UVL content itself, so the
 permanent record stays with UVLHub and this database keeps only the index.
 
-Two tables, with two different lifetimes:
+Three tables, with three different lifetimes:
 
 ``Spl``
     Mutable. One row per product line, carrying the current pointer.
@@ -15,6 +15,15 @@ Two tables, with two different lifetimes:
     irreversible call to UVLHub and settled afterwards. It is the only place
     that can answer "did a DOI get minted for these bytes", which is the whole
     reason it is written first.
+
+``SplKeyCall``
+    Append only, and never updated. One row per invocation of the marketplace's
+    single UVLHub key. Releases cannot do this job: a model that is refused and
+    sent again RE-ARMS its release row rather than inserting a second one, so
+    counting release rows says one call was made where ten were. That table
+    answers "what does this line hold"; this one answers "how much of the
+    shared key has been spent", which is the question the quotas exist to
+    bound.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -136,6 +145,30 @@ class Spl(db.Model):
 
     state = db.Column(db.String(20), nullable=False, default=SPL_DRAFT)
 
+    # Whether this line appears in the public index. True for everything a
+    # developer registers, so the registry stays a complete public catalogue.
+    #
+    # An administrator can turn it off, and that is the ONLY thing that makes
+    # the publishing endpoint answer 404 instead of 403 for a line that is not
+    # yours. The two have to move together: a 403 says "this name is taken",
+    # which is free to say about a line anybody can already read in
+    # GET /api/v1/spls, and is a disclosure about one they cannot. So the
+    # listing and the refusal read the same flag, and there is exactly one of
+    # it.
+    #
+    # What that buys, stated honestly rather than optimistically. A withdrawn
+    # line answers a stranger exactly what an unregistered name answers, and
+    # BEFORE it answers, it is measured against the same quotas an attempt to
+    # claim a free name would meet. So a caller who cannot claim gets the same
+    # 429 for both, and the "own five lines, then probe for ever, for free"
+    # walk is closed. What is left is that a caller who CAN claim learns the
+    # difference by claiming: a free name answers 201 and a withdrawn one 404.
+    # That costs one of the few product lines they are allowed to own, leaves a
+    # permanent publicly listed line with their name on it, and stops entirely
+    # at their ceiling. Bounded and audited rather than impossible, which is
+    # what a registry of unique names can actually promise.
+    listed = db.Column(db.Boolean, nullable=False, default=True)
+
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)
 
@@ -153,6 +186,17 @@ class Spl(db.Model):
     @property
     def is_published(self) -> bool:
         return bool(self.latest_doi)
+
+    @property
+    def is_listed(self) -> bool:
+        """Whether the world can see this line exists.
+
+        Read by the public index, by the public page and by the publishing
+        endpoint when it decides between 403 and 404. One flag, three readers,
+        so they cannot drift apart and turn the write path into an oracle for
+        names the read path hides.
+        """
+        return bool(self.listed)
 
     @property
     def accepts_releases(self) -> bool:
@@ -284,6 +328,45 @@ class SplRelease(db.Model):
 
     def __repr__(self):
         return f"SplRelease<spl={self.spl_id} v{self.version} {self.state}>"
+
+
+class SplKeyCall(db.Model):
+    """One invocation of the marketplace's single UVLHub key. Append only.
+
+    The marketplace holds ONE key for everybody, and every call on it is either
+    irreversible or a cost somebody else now cannot spend. The quotas exist to
+    bound that, and until this table existed they were counting the wrong
+    thing: a COUNT of release rows, where a release row is re-armed rather than
+    duplicated when the same bytes are sent again. A developer whose model
+    UVLHub refuses could therefore retry for ever, because every retry updated
+    row 1 and every ceiling kept reading "1 of 10".
+
+    So the ledger is separate from the releases, and the rule is one line long:
+    a row is written here immediately before the key is used, in the same
+    committed transaction as the reservation, and nothing ever updates or
+    deletes it.
+
+    It carries no foreign keys on purpose. It is an audit record of what was
+    spent, and it has to survive the deletion of the line or the release it
+    describes rather than be deleted with them.
+    """
+
+    __tablename__ = "spl_key_call"
+
+    id = db.Column(db.Integer, primary_key=True)
+
+    # Which line and which attempt this call was made for. Plain integers, not
+    # references: see the class docstring.
+    spl_id = db.Column(db.Integer, nullable=False, index=True)
+    release_id = db.Column(db.Integer, nullable=True)
+    # The developer whose token was presented. NULL only for a call made by an
+    # administrative path with no developer behind it.
+    user_id = db.Column(db.Integer, nullable=True, index=True)
+
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
+
+    def __repr__(self):
+        return f"SplKeyCall<spl={self.spl_id} release={self.release_id}>"
 
 
 def _iso(value):
