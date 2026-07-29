@@ -231,9 +231,7 @@ def test_seeding_never_rewrites_an_existing_release_row(test_client, seeded):
     entry = CATALOG[0]
     with test_client.application.app_context():
         spl = db.session.query(Spl).filter_by(name=entry["name"]).one()
-        release = (
-            db.session.query(SplRelease).filter_by(spl_id=spl.id, version=1).one()
-        )
+        release = db.session.query(SplRelease).filter_by(spl_id=spl.id, version=1).one()
         release.doi = "10.5281/zenodo.999"
         release.detail = "corrected by an administrator"
         db.session.commit()

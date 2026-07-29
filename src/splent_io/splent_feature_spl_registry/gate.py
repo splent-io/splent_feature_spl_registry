@@ -130,9 +130,7 @@ def _process_gate_fallback(session, dialect: str, timeout_seconds: int):
             dialect or "unknown",
         )
     if not _process_gate.acquire(timeout=timeout_seconds):
-        raise GateBusy(
-            f"Could not take the publishing gate within {timeout_seconds}s."
-        )
+        raise GateBusy(f"Could not take the publishing gate within {timeout_seconds}s.")
     try:
         session.commit()
         yield

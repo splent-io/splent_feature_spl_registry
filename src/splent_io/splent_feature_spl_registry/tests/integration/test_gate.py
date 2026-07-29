@@ -30,7 +30,8 @@ CEILING = 3
 def _upload(content: str, filename: str) -> MultiDict:
     data = MultiDict()
     data.add(
-        "file", FileStorage(stream=io.BytesIO(content.encode("utf-8")), filename=filename)
+        "file",
+        FileStorage(stream=io.BytesIO(content.encode("utf-8")), filename=filename),
     )
     return data
 
@@ -103,7 +104,9 @@ def test_concurrent_publications_never_overshoot_the_global_ceiling(
         try:
             with app.app_context():
                 SplRegistryService().publish_release(
-                    name, _upload(model, f"{name}.uvl"), db.session.get(_user(), owner.id)
+                    name,
+                    _upload(model, f"{name}.uvl"),
+                    db.session.get(_user(), owner.id),
                 )
             result = "published"
         except RegistryError as exc:
