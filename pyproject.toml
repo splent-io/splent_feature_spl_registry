@@ -55,3 +55,28 @@ templates = ["spl_registry/detail.html", "spl_registry/not_found.html"]
 models    = ["Spl", "SplKeyCall", "SplRelease"]
 hooks     = []
 routes    = false
+
+# ── Configuration ─────────────────────────────────────────────────────────
+# UVLHUB_API_KEY is deliberately absent: it is a credential, and its place
+# is the product's .env, which is not committed.
+[tool.splent.config]
+UVLHUB_URL = "https://www.uvlhub.io"
+# Publishing is off until a deployment turns it on, so an instance brought
+# up to look around cannot push to a public registry by accident.
+SPL_REGISTRY_PUBLISHING_ENABLED = "false"
+# Whether a release is read back after publishing to confirm it landed.
+SPL_REGISTRY_VERIFY_PUBLISHED = "true"
+# Timeouts, in seconds: the gate check is meant to be quick, the upload is
+# not, because a model with its files takes a while.
+SPL_REGISTRY_GATE_TIMEOUT_SECONDS = 10
+SPL_REGISTRY_UVLHUB_TIMEOUT = 60
+# Quotas. The window they are counted over, then the ceilings: per user, per
+# SPL, and across the instance, so one account cannot spend a shared
+# registry's budget.
+SPL_REGISTRY_QUOTA_WINDOW_HOURS = 24
+SPL_REGISTRY_MAX_RELEASES_PER_USER = 10
+SPL_REGISTRY_MAX_RELEASES_PER_SPL = 5
+SPL_REGISTRY_MAX_RELEASES_TOTAL = 100
+SPL_REGISTRY_MAX_SPLS_PER_USER = 5
+# Where the catalog of SPL definitions is read from.
+SPLENT_CATALOG_PATH = "/workspace/splent_catalog"
