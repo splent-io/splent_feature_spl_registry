@@ -57,10 +57,13 @@ hooks     = []
 routes    = false
 
 # ── Configuration ─────────────────────────────────────────────────────────
-# UVLHUB_API_KEY is deliberately absent: it is a credential, and its place
-# is the product's .env, which is not committed.
 [tool.splent.config]
 UVLHUB_URL = "https://www.uvlhub.io"
+# The instance's publishing credential, so the default is empty. The real
+# value belongs in the deployment's .env, which is not committed. The code
+# reads it from the environment at call time and never copies it into
+# app.config, so config dumps and debug pages cannot leak it.
+UVLHUB_API_KEY = ""
 # Publishing is off until a deployment turns it on, so an instance brought
 # up to look around cannot push to a public registry by accident.
 SPL_REGISTRY_PUBLISHING_ENABLED = "false"
