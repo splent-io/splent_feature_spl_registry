@@ -1,29 +1,13 @@
-"""The catalogue survives splent_catalog being deleted.
+"""The seeder carries the founding product lines as data.
 
-splent_catalog is three directories, each holding a metadata.toml with a name,
-a description and a `{mirror, doi, file}` pointer, and it is going away. The DOI
-in each of those files points at a model that is already published on UVLHub
-and can never be minted again, so losing them loses something irreplaceable.
-
-Two things carry that data forward, and this file tests both:
-
-``import-catalog``
-    Reads the directory. Works only while the directory is there.
-
-``SplRegistrySeeder``
-    Holds the same three lines as data. Works afterwards, which is the point.
-
-The test that matters most is the one comparing the two against each other
-while both still exist. Once splent_catalog is gone it skips, and the seeder
-becomes the record.
+They were published on UVLHub before the registry existed. Each DOI points at
+a model that can never be minted again, so the seeder is the record that
+rebuilds them on a fresh database, and it must never overwrite what the
+registry has learnt since.
 """
-
-import tomllib
-from pathlib import Path
 
 import pytest
 
-from splent_io.splent_feature_spl_registry.commands import _catalog_path
 from splent_io.splent_feature_spl_registry.models import (
     RELEASE_PUBLISHED,
     SPL_PUBLISHED,
@@ -35,56 +19,7 @@ from splent_io.splent_feature_spl_registry.seeders import CATALOG, SplRegistrySe
 from splent_io.splent_feature_spl_registry.services import SplRegistryService
 from splent_framework.db import db
 
-# Every key a metadata.toml carried. Nothing in those files is outside this set,
-# so a seeder entry holding all five holds the whole file.
-METADATA_KEYS = ("name", "description", "mirror", "doi", "file")
-
-
-def _catalog_on_disk() -> dict:
-    """The three metadata.toml files, flattened, or an empty mapping if gone."""
-    catalog = _catalog_path(None)
-    if not catalog.is_dir():
-        return {}
-    found = {}
-    for metadata_path in sorted(catalog.glob("*/metadata.toml")):
-        with metadata_path.open("rb") as handle:
-            spl = tomllib.load(handle).get("spl", {})
-        uvl = spl.get("uvl", {}) or {}
-        name = (spl.get("name") or metadata_path.parent.name).strip()
-        found[name] = {
-            "name": name,
-            "description": (spl.get("description") or "").strip(),
-            "mirror": (uvl.get("mirror") or "").strip(),
-            "doi": (uvl.get("doi") or "").strip(),
-            "file": (uvl.get("file") or "").strip(),
-        }
-    return found
-
-
-# ── The seeder against the files it replaces ─────────────────────────
-
-
-def test_the_seeder_holds_every_line_the_catalog_holds():
-    on_disk = _catalog_on_disk()
-    if not on_disk:
-        pytest.skip("splent_catalog is gone; the seeder is now the record.")
-
-    assert {entry["name"] for entry in CATALOG} == set(on_disk)
-
-
-def test_the_seeder_holds_every_value_those_files_hold():
-    """Name, description, mirror, DOI and file name, for all three lines.
-
-    A metadata.toml carried exactly these five. If they all survive, deleting
-    the directory loses nothing.
-    """
-    on_disk = _catalog_on_disk()
-    if not on_disk:
-        pytest.skip("splent_catalog is gone; the seeder is now the record.")
-
-    for entry in CATALOG:
-        expected = on_disk[entry["name"]]
-        assert {key: entry[key] for key in METADATA_KEYS} == expected
+# ── The seeded lines ─────────────────────────────────────────────────
 
 
 def test_every_seeded_line_carries_a_doi():
@@ -178,7 +113,7 @@ def test_seeding_never_puts_a_withdrawn_line_back_in_the_public_index(
 ):
     """The one moderation control in the feature, against a routine command.
 
-    ``splent db:seed`` is the documented successor to import-catalog, so it
+    ``splent db:seed`` is a routine command, so it
     runs on a fresh environment, on a redeploy, in CI. It used to write
     ``listed = True`` unconditionally, which meant an administrator who took a
     model down with `visibility <spl> withdrawn` got it back in the public
@@ -262,7 +197,7 @@ def test_seeding_still_writes_a_line_that_is_missing(test_client, seeded):
 
 
 def test_a_seeded_line_is_served_by_the_public_index(test_client, seeded):
-    """The end of the chain: what splent_catalog held, over HTTP, to anyone."""
+    """The end of the chain: the seeded lines, over HTTP, to anyone."""
     response = test_client.get("/api/v1/spls")
     body = response.get_json()
 
@@ -276,89 +211,3 @@ def test_a_seeded_line_is_served_by_the_public_index(test_client, seeded):
             "file": entry["file"],
         }
         assert served[entry["name"]]["description"] == entry["description"]
-
-
-# ── import-catalog, while the directory is still there ───────────────
-
-
-def _write_catalog(root: Path) -> None:
-    (root / "demo_spl").mkdir(parents=True)
-    (root / "demo_spl" / "metadata.toml").write_text(
-        "[spl]\n"
-        'name = "demo_spl"\n'
-        'description = "A line with a pointer"\n\n'
-        "[spl.uvl]\n"
-        'mirror = "uvlhub.io"\n'
-        'doi = "10.5281/zenodo.4242"\n'
-        'file = "demo_spl.uvl"\n',
-        encoding="utf-8",
-    )
-
-
-def test_importing_a_catalog_directory_writes_the_pointer(test_client, tmp_path):
-    from click.testing import CliRunner
-
-    from splent_io.splent_feature_spl_registry.commands import import_catalog
-
-    _write_catalog(tmp_path)
-    with test_client.application.app_context():
-        result = CliRunner().invoke(import_catalog, ["--path", str(tmp_path)])
-        assert result.exit_code == 0, result.output
-
-        spl = SplRegistryService().get_by_name("demo_spl")
-        assert spl.uvl_pointer() == {
-            "mirror": "uvlhub.io",
-            "doi": "10.5281/zenodo.4242",
-            "file": "demo_spl.uvl",
-        }
-        assert spl.description == "A line with a pointer"
-        assert spl.owner_id is None
-
-
-def test_importing_twice_does_not_duplicate_a_line(test_client, tmp_path):
-    from click.testing import CliRunner
-
-    from splent_io.splent_feature_spl_registry.commands import import_catalog
-
-    _write_catalog(tmp_path)
-    with test_client.application.app_context():
-        CliRunner().invoke(import_catalog, ["--path", str(tmp_path)])
-        CliRunner().invoke(import_catalog, ["--path", str(tmp_path)])
-
-        assert db.session.query(Spl).count() == 1
-        assert db.session.query(SplRelease).count() == 1
-
-
-def test_a_dry_run_writes_nothing(test_client, tmp_path):
-    from click.testing import CliRunner
-
-    from splent_io.splent_feature_spl_registry.commands import import_catalog
-
-    _write_catalog(tmp_path)
-    with test_client.application.app_context():
-        result = CliRunner().invoke(
-            import_catalog, ["--path", str(tmp_path), "--dry-run"]
-        )
-
-        assert result.exit_code == 0, result.output
-        assert db.session.query(Spl).count() == 0
-
-
-def test_an_imported_release_carries_no_digest_either(test_client, tmp_path):
-    """Same reason as the seeder. Nothing here compared anything with a DOI."""
-    from click.testing import CliRunner
-
-    from splent_io.splent_feature_spl_registry.commands import import_catalog
-
-    _write_catalog(tmp_path)
-    (tmp_path / "demo_spl" / "demo_spl.uvl").write_text(
-        "features\n\tdemo_spl\n", encoding="utf-8"
-    )
-    with test_client.application.app_context():
-        CliRunner().invoke(import_catalog, ["--path", str(tmp_path)])
-
-        release = db.session.query(SplRelease).one()
-        assert release.content_sha256 == ""
-        # The local digest is recorded as a note, where it informs without
-        # deciding whether a later publication is a republication.
-        assert "unverified" in release.detail

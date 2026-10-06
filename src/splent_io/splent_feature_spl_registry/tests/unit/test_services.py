@@ -297,7 +297,7 @@ def test_another_developers_line_is_refused(service):
 
 
 def test_an_unowned_line_is_refused(service):
-    """The lines imported from splent_catalog arrive without an owner."""
+    """The seeded founding lines arrive without an owner."""
     service.repository.get_by_name.return_value = fake_spl(owner_id=None)
 
     with pytest.raises(RegistryError) as caught:

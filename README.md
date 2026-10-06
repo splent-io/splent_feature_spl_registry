@@ -4,11 +4,9 @@ The marketplace's registry of software product lines. It owns which SPLs exist,
 who owns each one, the DOI pointer to the published UVL model, and the relay
 that publishes a model to UVLHub.
 
-It subsumes `splent_catalog`, the git repository that used to hold a
-`metadata.toml` per product line. Everything those files carried (name,
-description and the `{mirror, doi, file}` pointer) now lives in the `spl`
-table, and `GET /api/v1/spls` serves it to the splent CLI and the index
-builder.
+Each line's name, description and `{mirror, doi, file}` pointer live in the
+`spl` table, and `GET /api/v1/spls` serves them to the splent CLI and to the
+job that builds the marketplace index.
 
 ## The model
 
@@ -123,7 +121,6 @@ that is sent. There is no affiliation and no ORCID to send.
 
 ```bash
 splent db:seed
-splent feature:spl_registry import-catalog [--path ...] [--owner email] [--dry-run]
 splent feature:spl_registry list
 splent feature:spl_registry stuck [--hours 1]
 splent feature:spl_registry settle <spl> <version> [--doi ...] [--note ...]
@@ -131,22 +128,20 @@ splent feature:spl_registry set-owner <spl> <email>
 splent feature:spl_registry visibility <spl> public|withdrawn
 ```
 
-`splent db:seed` runs `SplRegistrySeeder`, which **carries the three
-`splent_catalog` lines as data**: their name, description, mirror, DOI and file
-name are written out in `seeders.py`. That is the copy that survives the
-directory being deleted, and it is what rebuilds the registry on a fresh
-database. `import-catalog` does the same job by *reading* the directory, so use
-it for the one-off migration while `splent_catalog` is still on disk and the
-seeder from then on. Both are idempotent.
+`splent db:seed` runs `SplRegistrySeeder`, which **carries the founding product
+lines as data**. They were published before the registry existed, and their
+name, description, mirror, DOI and file name are written out in `seeders.py`.
+The seeder is what rebuilds the registry on a fresh database, and it is
+idempotent.
 
-Neither records a content digest for the lines it brings in. The digest is the
+It records no content digest for the lines it brings in. The digest is the
 idempotency key, and a release carrying one is the registry promising these
 exact bytes are what that DOI serves. Nothing has compared them, and one of the
-three does not even point at the file sitting next to it
+three does not even serve a file named after the line
 (`sample_splent_spl` serves `sample_splent_app.uvl`), so the digest is left
-empty and the local one is recorded as a note instead.
+empty.
 
-Imported lines arrive with **no owner**, which is what stops any authenticated
+Seeded lines arrive with **no owner**, which is what stops any authenticated
 developer from publishing to them; `set-owner` hands one over.
 
 ## Requires

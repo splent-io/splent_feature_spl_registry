@@ -1,7 +1,7 @@
 """The registry of software product lines.
 
-This is what splent_catalog used to be: which SPLs exist, who owns each one,
-and where its published UVL model lives. The registry stores a POINTER to the
+Which SPLs exist, who owns each one, and where its published UVL model
+lives. The registry stores a POINTER to the
 model (mirror, DOI, file name) and never the UVL content itself, so the
 permanent record stays with UVLHub and this database keeps only the index.
 
@@ -63,8 +63,8 @@ VERIFICATION_MATCH = "match"
 VERIFICATION_MISMATCH = "mismatch"
 # The download failed. Says nothing about the content either way.
 VERIFICATION_UNKNOWN = "unknown"
-# Row imported from splent_catalog's metadata.toml, published before this
-# registry existed. Never claims the content was checked.
+# Row seeded for a line published before this registry existed. Never claims
+# the content was checked.
 VERIFICATION_IMPORTED = "imported"
 
 # ── SPL states ────────────────────────────────────────────────────────
@@ -125,7 +125,7 @@ class Spl(db.Model):
     description = db.Column(db.Text, nullable=False, default="")
 
     # The developer allowed to publish releases. NULL means the line belongs to
-    # the marketplace itself (the lines imported from splent_catalog), and no
+    # the marketplace itself (the seeded founding lines), and no
     # developer can publish to it until an administrator assigns an owner.
     owner_id = db.Column(
         db.Integer, db.ForeignKey("user.id"), nullable=True, index=True
@@ -211,10 +211,10 @@ class Spl(db.Model):
         }
 
     def to_summary(self) -> dict:
-        """Everything a metadata.toml carried, plus the registry state.
+        """The line's pointer plus the registry state.
 
-        This is what the splent CLI and the index builder read instead of
-        walking splent_catalog, so it has to be complete on its own.
+        This is what the splent CLI and the marketplace index builder read, so
+        it has to be complete on its own.
         """
         return {
             "name": self.name,
@@ -278,8 +278,8 @@ class SplRelease(db.Model):
     # that settled as failed, which by definition minted nothing.
     attempts = db.Column(db.Integer, nullable=False, default=0)
 
-    # The developer whose token was presented. NULL for rows imported from
-    # splent_catalog, which predate any developer account.
+    # The developer whose token was presented. NULL for seeded rows, which
+    # predate any developer account.
     published_by_id = db.Column(
         db.Integer, db.ForeignKey("user.id"), nullable=True, index=True
     )

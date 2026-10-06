@@ -39,7 +39,7 @@ archetype = "full"
 routes     = ["/api/v1/spls", "/api/v1/spls/<name>", "/api/v1/spls/<name>/releases", "/marketplace/spls/<name>"]
 blueprints = []
 models     = ["Spl", "SplKeyCall", "SplRelease"]
-commands   = ["import-catalog", "list", "set-owner", "settle", "stuck", "visibility"]
+commands   = ["list", "set-owner", "settle", "stuck", "visibility"]
 hooks      = []
 services   = ["SplRegistryService"]
 signals    = []
@@ -48,7 +48,7 @@ docker     = []
 
 [tool.splent.contract.requires]
 features = ["apikeys", "auth"]
-env_vars = ["SPLENT_CATALOG_PATH", "SPL_REGISTRY_GATE_TIMEOUT_SECONDS", "SPL_REGISTRY_MAX_RELEASES_PER_SPL", "SPL_REGISTRY_MAX_RELEASES_PER_USER", "SPL_REGISTRY_MAX_RELEASES_TOTAL", "SPL_REGISTRY_MAX_SPLS_PER_USER", "SPL_REGISTRY_PUBLISHING_ENABLED", "SPL_REGISTRY_QUOTA_WINDOW_HOURS", "SPL_REGISTRY_UVLHUB_TIMEOUT", "SPL_REGISTRY_VERIFY_PUBLISHED", "UVLHUB_API_KEY", "UVLHUB_URL"]
+env_vars = ["SPL_REGISTRY_GATE_TIMEOUT_SECONDS", "SPL_REGISTRY_MAX_RELEASES_PER_SPL", "SPL_REGISTRY_MAX_RELEASES_PER_USER", "SPL_REGISTRY_MAX_RELEASES_TOTAL", "SPL_REGISTRY_MAX_SPLS_PER_USER", "SPL_REGISTRY_PUBLISHING_ENABLED", "SPL_REGISTRY_QUOTA_WINDOW_HOURS", "SPL_REGISTRY_UVLHUB_TIMEOUT", "SPL_REGISTRY_VERIFY_PUBLISHED", "UVLHUB_API_KEY", "UVLHUB_URL"]
 signals  = []
 
 [tool.splent.contract.extensible]
@@ -83,5 +83,3 @@ SPL_REGISTRY_MAX_RELEASES_PER_USER = 10
 SPL_REGISTRY_MAX_RELEASES_PER_SPL = 5
 SPL_REGISTRY_MAX_RELEASES_TOTAL = 100
 SPL_REGISTRY_MAX_SPLS_PER_USER = 5
-# Where the catalog of SPL definitions is read from.
-SPLENT_CATALOG_PATH = "/workspace/splent_catalog"

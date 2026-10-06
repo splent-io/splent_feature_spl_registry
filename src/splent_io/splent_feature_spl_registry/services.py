@@ -187,10 +187,10 @@ class SplRegistryService(BaseService):
         return self.releases.list_for_spl(spl.id)
 
     def index_payload(self) -> dict:
-        """Everything the metadata.toml files used to carry, for everyone.
+        """Every public line with its pointer, for everyone.
 
-        This is what the splent CLI and the index builder read instead of
-        walking splent_catalog, so it has to stand on its own.
+        This is what the splent CLI and the marketplace index builder read, so
+        it has to stand on its own.
         """
         spls = self.list_public_spls()
         return {"total": len(spls), "spls": [spl.to_summary() for spl in spls]}
@@ -849,17 +849,17 @@ class SplRegistryService(BaseService):
         """The dataset behind a DOI the registry already points at.
 
         A line can carry a published DOI and no dataset id: every line that
-        predates this registry does. The seeder and ``import-catalog`` both
-        write ``latest_doi`` from a metadata.toml and neither can know the
-        dataset, because a metadata.toml never held one.
+        predates this registry does. The seeder writes ``latest_doi`` from the
+        record those lines were published with, and that record never held a
+        dataset.
 
         Until this existed, that line's first real publication took the "create
         a new dataset" branch, minted an unrelated DOI, and ``_promote``
         overwrote the pointer with it. The original DOI was left orphaned:
         still permanent on Zenodo, no longer pointed at by anything, and not a
         version predecessor of the new one, so the version chain this feature
-        exists to maintain was quietly cut in two. That is the primary
-        splent_catalog to registry migration path, not an edge case, and
+        exists to maintain was quietly cut in two. That is the normal path for
+        every line that predates the registry, not an edge case, and
         ``uvlhub.lookup_doi`` had been sitting here unused since the day it was
         written.
 

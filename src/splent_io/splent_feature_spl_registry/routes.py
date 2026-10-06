@@ -1,8 +1,8 @@
 """The registry over HTTP.
 
 Three JSON endpoints and one page. The publishing one carries a splent token;
-the rest are public, because the splent CLI and the index builder read them
-instead of walking splent_catalog, and neither of those has an account.
+the rest are public, because the splent CLI and the marketplace index builder
+read them, and neither of those has an account.
 
 Nothing in here decides policy. Every refusal comes out of the service as a
 RegistryError carrying its own status code, so the rules live in exactly one

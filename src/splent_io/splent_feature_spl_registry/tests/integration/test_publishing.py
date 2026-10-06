@@ -597,7 +597,7 @@ def test_the_owner_of_a_withdrawn_line_still_publishes_to_it(
 def test_a_seeded_line_is_versioned_onto_the_dataset_its_doi_belongs_to(
     registry, developer, valid_uvl, make_spl, uvlhub_accepts, monkeypatch
 ):
-    """The splent_catalog migration path, which used to orphan the old DOI.
+    """A line that predates the registry, which used to orphan the old DOI.
 
     Every line that predates this registry carries a real published DOI and no
     dataset id, because a metadata.toml never held one. ``_forward_and_settle``

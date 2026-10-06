@@ -1,23 +1,11 @@
-"""The product lines splent_catalog used to hold, as data rather than files.
+"""The founding product lines, as data.
 
-``splent db:seed`` runs this. It exists because splent_catalog is going away,
-and a seeder that reads the directory would go away with it. Everything the
-three metadata.toml files carried is written out below instead, verbatim, so
-the registry can be rebuilt from an empty database on a machine where that
-directory never existed.
+``splent db:seed`` runs this. These lines were published on UVLHub before the
+registry existed. Each is written out below with the five values it was
+published with (name, description, mirror, DOI and file name), so the registry
+can be rebuilt from an empty database anywhere.
 
-A metadata.toml held exactly five values::
-
-    [spl]
-    name = "cms_spl"
-    description = "..."
-
-    [spl.uvl]
-    mirror = "uvlhub.io"
-    doi = "10.5281/zenodo.21610307"
-    file = "cms_spl.uvl"
-
-All five are here, and the DOI is the one that matters: it is the permanent
+The DOI is the one that matters: it is the permanent
 pointer to a model that is already published on UVLHub, and nothing can mint it
 again.
 
@@ -51,8 +39,7 @@ from splent_io.splent_feature_spl_registry.models import (
 )
 from splent_framework.seeders.BaseSeeder import BaseSeeder
 
-# Copied from splent_catalog/<name>/metadata.toml, one entry per file, before
-# that directory was deleted. Adding a line here is how a product line that
+# One entry per founding line. Adding a line here is how a product line that
 # predates the registry gets into it.
 CATALOG = (
     {
@@ -87,7 +74,7 @@ CATALOG = (
     },
 )
 
-IMPORTED_NOTE = "Published before the registry existed. Recorded from metadata.toml."
+IMPORTED_NOTE = "Published before the registry existed."
 
 
 class SplRegistrySeeder(BaseSeeder):
@@ -98,8 +85,7 @@ class SplRegistrySeeder(BaseSeeder):
     is written.
 
     It used to refresh each line on every run, which sounded harmless and was
-    not. ``splent db:seed`` is the documented successor to import-catalog, so
-    it is a routine command: a fresh environment, a redeploy, a step in CI.
+    not. ``splent db:seed`` is a routine command: a fresh environment, a redeploy, a step in CI.
     Every one of those runs reverted the one moderation control the whole
     403/404 design rests on, because ``spl.listed = True`` was written
     unconditionally. An administrator who took a model down with
