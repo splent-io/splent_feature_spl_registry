@@ -9,10 +9,12 @@ from flask import has_app_context
 # The relay is armed on purpose or not at all: SPL_REGISTRY_PUBLISHING_ENABLED
 # defaults to false, precisely so that a marketplace nobody armed cannot spend
 # the shared key. A suite that exercises the write path is a deployment that
-# wants it on, so it says so, here, before the application is built. Set rather
-# than forced, so `SPL_REGISTRY_PUBLISHING_ENABLED=false pytest` still proves
-# the switch closes the path.
-os.environ.setdefault("SPL_REGISTRY_PUBLISHING_ENABLED", "true")
+# wants it on, so it says so, here, before the application is built. It is
+# forced, not defaulted: the release gate runs these tests inside the product's
+# web container, whose own .env may keep publishing off (the dev marketplace
+# does), and the suite must not inherit that. The tests that prove the switch
+# closes the path turn it off themselves.
+os.environ["SPL_REGISTRY_PUBLISHING_ENABLED"] = "true"
 
 from splent_io.splent_feature_apikeys.services import ApiTokenService
 from splent_io.splent_feature_auth.models import User
