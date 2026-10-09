@@ -10,6 +10,7 @@ def init_feature(app):
     register_service(app, "SplRegistryService", SplRegistryService)
     _exempt_token_api_from_csrf(app)
 
+
 def _exempt_token_api_from_csrf(app):
     """The publishing API is authenticated by a bearer token, not by the
     session cookie a forged form would ride on."""
