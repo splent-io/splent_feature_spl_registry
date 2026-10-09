@@ -377,3 +377,15 @@ msgstr "Línea de producto no encontrada"
 msgid "There is no product line called %(name)s in this marketplace."
 msgstr "No hay ninguna línea de producto llamada %(name)s en este marketplace."
 
+
+#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html
+msgid "Configure this line"
+msgstr "Configurar esta línea"
+
+#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/not_found.html
+msgid "See all product lines"
+msgstr "Ver todas las líneas de producto"
+
+#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/not_found.html
+msgid "Back to the home page"
+msgstr "Volver a la página de inicio"

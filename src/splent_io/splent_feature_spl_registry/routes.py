@@ -9,7 +9,7 @@ RegistryError carrying its own status code, so the rules live in exactly one
 place.
 """
 
-from flask import current_app, g, jsonify, render_template, request
+from flask import current_app, g, jsonify, render_template, request, url_for
 from flask_babel import gettext as _
 
 from splent_io.splent_feature_apikeys.decorators import require_token
@@ -44,6 +44,24 @@ def _layout() -> str:
         return "public_base.html"
     except Exception:  # noqa: BLE001 - any resolution failure means fall back
         return "base_template.html"
+
+
+def _page_links(spl) -> dict:
+    """Where the public page can send a reader next, in this product.
+
+    Both targets belong to other features, so each link exists only when the
+    product installs the feature that answers it: the configurator for "set up
+    a product from this line", the marketplace for the list of every line.
+    Nothing here imports either of them. A line with no published model has
+    nothing for the configurator to read, so it gets no such link, and neither
+    does a 404, which has no line at all.
+    """
+    views = current_app.view_functions
+    configure_url = None
+    if spl is not None and spl.latest_doi and "configurator.configure" in views:
+        configure_url = url_for("configurator.configure", spl_name=spl.name)
+    lines_url = url_for("marketplace.spls") if "marketplace.spls" in views else None
+    return {"configure_url": configure_url, "lines_url": lines_url}
 
 
 # =====================================================================
@@ -113,15 +131,30 @@ def detail(name):
     """Every release of one product line, with its version, DOI, date and
     publisher."""
     spl = registry_service.get_public_by_name(name)
+    layout = _layout()
+    # The theme's shell has a hero slot above the content; a plain base
+    # template does not, so there the heading stays inside the content.
+    public_shell = layout == "public_base.html"
     if spl is None:
+        # noindex: the shell then tells crawlers to drop the address and
+        # derives no breadcrumb from it, as it does for its own 404.
         return (
-            render_template("spl_registry/not_found.html", layout=_layout(), name=name),
+            render_template(
+                "spl_registry/not_found.html",
+                layout=layout,
+                public_shell=public_shell,
+                noindex=True,
+                name=name,
+                **_page_links(None),
+            ),
             404,
         )
     releases = registry_service.releases_for(spl)
     return render_template(
         "spl_registry/detail.html",
-        layout=_layout(),
+        layout=layout,
+        public_shell=public_shell,
+        **_page_links(spl),
         spl=spl,
         releases=releases,
         publishers={

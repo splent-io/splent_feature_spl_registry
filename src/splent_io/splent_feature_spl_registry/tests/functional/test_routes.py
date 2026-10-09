@@ -581,3 +581,71 @@ def test_a_line_with_no_releases_says_so_rather_than_breaking(test_client, make_
 
     assert response.status_code == 200
     assert "no releases yet" in response.get_data(as_text=True)
+
+
+def test_the_public_page_offers_the_configurator_only_when_it_is_installed(
+    test_client, make_spl
+):
+    make_spl(name="demo_spl", latest_doi="10.5281/zenodo.1", latest_version=1)
+    installed = "configurator.configure" in test_client.application.view_functions
+
+    page = test_client.get(f"{PAGE_URL}/demo_spl").get_data(as_text=True)
+
+    assert ('href="/configurator/demo_spl"' in page) is installed
+
+
+def test_the_public_page_keeps_a_doi_whole(test_client, make_spl):
+    make_spl(name="demo_spl", latest_doi="10.5281/zenodo.1", latest_version=1)
+
+    page = test_client.get(f"{PAGE_URL}/demo_spl").get_data(as_text=True)
+
+    assert "break-all" not in page
+
+
+def test_the_404_page_leads_back_and_is_not_indexed(test_client):
+    response = test_client.get(f"{PAGE_URL}/no_such_spl")
+    page = response.get_data(as_text=True)
+
+    assert response.status_code == 404
+    if "public_base.html" in test_client.application.jinja_env.list_templates():
+        assert 'name="robots" content="noindex' in page
+    if "marketplace.spls" in test_client.application.view_functions:
+        assert f'href="{PAGE_URL}"' in page
+
+
+def _title_and_trail(page):
+    import re
+
+    title = re.search(r"<title>(.*?)</title>", page, re.S).group(1).strip()
+    site = re.search(r'<meta property="og:site_name" content="([^"]*)"', page)
+    match = re.search(r'<ol class="breadcrumb-trail">(.*?)</ol>', page, re.S)
+    items = re.findall(r"<li[^>]*>(.*?)</li>", match.group(1), re.S) if match else []
+    trail = [" ".join(re.sub(r"<[^>]+>", " ", i).split()) for i in items]
+    return title, site.group(1) if site else None, trail
+
+
+def test_the_public_page_is_titled_page_then_site(test_client, make_spl):
+    make_spl(name="demo_spl")
+
+    page = test_client.get(f"{PAGE_URL}/demo_spl").get_data(as_text=True)
+    title, site, trail = _title_and_trail(page)
+
+    if site is None:
+        assert title == "demo_spl"  # a product without the theme's shell
+        return
+    assert title == f"demo_spl · {site}"
+    if trail and "marketplace.spls" in test_client.application.view_functions:
+        # The level the nav calls "Product lines", not the raw "Spls".
+        assert trail[-2:] == ["Product lines", "demo_spl"]
+        assert "Spls" not in trail
+
+
+def test_the_404_page_is_titled_page_then_site(test_client):
+    response = test_client.get(f"{PAGE_URL}/no_such_spl")
+    title, site, _ = _title_and_trail(response.get_data(as_text=True))
+
+    assert response.status_code == 404
+    if site is None:
+        assert title == "Product line not found"
+    else:
+        assert title == f"Product line not found · {site}"
