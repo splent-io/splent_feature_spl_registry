@@ -231,12 +231,27 @@ def pick_remote_file(files, local_name: str) -> tuple[str, str | None]:
     return str(chosen["name"]), raw_url if isinstance(raw_url, str) else None
 
 
-def raw_url_for(mirror: str, doi: str, filename: str) -> str:
-    """The public download URL of a published file, built from the pointer."""
+# A pointer names its mirror the way metadata.toml does, "uvlhub.io", and that
+# host answers every page with a redirect to www. Links go straight there.
+MIRROR_HOSTS = {"uvlhub.io": "www.uvlhub.io"}
+
+
+def _mirror_host(mirror: str) -> str:
     host = (mirror or "uvlhub.io").strip().rstrip("/")
+    host = MIRROR_HOSTS.get(host, host)
     if not host.startswith(("http://", "https://")):
         host = f"https://{host}"
-    return f"{host}/doi/{doi}/files/raw/{filename}/"
+    return host
+
+
+def raw_url_for(mirror: str, doi: str, filename: str) -> str:
+    """The public download URL of a published file, built from the pointer."""
+    return f"{_mirror_host(mirror)}/doi/{doi}/files/raw/{filename}/"
+
+
+def dataset_url_for(mirror: str, doi: str) -> str:
+    """The public page of the dataset a DOI was minted for."""
+    return f"{_mirror_host(mirror)}/doi/{doi}/"
 
 
 def fetch_published(url: str) -> bytes:

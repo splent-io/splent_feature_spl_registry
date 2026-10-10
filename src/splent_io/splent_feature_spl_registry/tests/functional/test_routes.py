@@ -649,3 +649,157 @@ def test_the_404_page_is_titled_page_then_site(test_client):
         assert title == "Product line not found"
     else:
         assert title == f"Product line not found · {site}"
+
+
+# =====================================================================
+# The public page: the feature model, a way to start, every version
+# =====================================================================
+
+
+def _model_index():
+    def feature(package, presence="optional", group=None, kind=None):
+        return {
+            "org": "splent-io",
+            "package": f"splent_feature_{package}",
+            "presence": presence,
+            "group": group,
+            "group_kind": kind,
+        }
+
+    return {
+        "schema": 1,
+        "features": [
+            {
+                "short": "auth",
+                "repo": "splent_feature_auth",
+                "org": "splent-io",
+                "version": "v1.19.1",
+                "project_version": "1.19.1",
+                "description": "Accounts and sign in",
+            },
+            {
+                "short": "signup",
+                "repo": "splent_feature_signup",
+                "org": "splent-io",
+                "version": "v0.2.0",
+                "project_version": "0.2.0",
+                "description": "Self service sign up",
+            },
+        ],
+        "spls": [
+            {
+                "name": "demo_spl",
+                "uvl": {
+                    "mirror": "uvlhub.io",
+                    "doi": "10.5281/zenodo.1",
+                    "version": "1",
+                },
+                "model": {
+                    "features": {
+                        "auth": feature("auth", "mandatory"),
+                        "signup": feature("signup"),
+                        "cloudflare": feature(
+                            "cloudflare", "optional", "captcha", "alternative"
+                        ),
+                        "recaptcha": feature(
+                            "recaptcha", "optional", "captcha", "alternative"
+                        ),
+                    },
+                    "alternative_groups": [
+                        {
+                            "owner": "captcha",
+                            "kind": "alternative",
+                            "members": ["cloudflare", "recaptcha"],
+                        }
+                    ],
+                    "constraints": [["signup", "auth"]],
+                },
+            }
+        ],
+        "collisions": [],
+    }
+
+
+def test_the_page_shows_the_feature_model_from_the_marketplace_index(
+    test_client, make_spl, owner, offline_marketplace
+):
+    offline_marketplace.index_document = _model_index()
+    make_spl(
+        name="demo_spl",
+        owner_id=owner.id,
+        latest_doi="10.5281/zenodo.1",
+        latest_version=1,
+    )
+
+    page = test_client.get(f"{PAGE_URL}/demo_spl").get_data(as_text=True)
+
+    assert "Feature model" in page
+    assert "Accounts and sign in" in page
+    assert "v1.19.1" in page
+    # captcha sits under optional: one at most, never "exactly one".
+    captcha = page.split(">captcha<", 1)[1].split("</p>", 1)[0]
+    assert "one at most" in captcha
+    assert "exactly" not in captcha
+    # The rule as a sentence, and the two captchas the index does not list.
+    assert (
+        '<code class="store-code">signup</code> needs <code class="store-code">auth</code>'
+        in page
+    )
+    assert "Not in the marketplace yet" in page
+    if "marketplace.detail" in test_client.application.view_functions:
+        assert 'href="/marketplace/auth"' in page
+
+
+def test_the_page_works_without_the_marketplace_feature(test_client, make_spl, owner):
+    services = test_client.application.splent_services
+    services.pop("MarketplaceService", None)
+    spl = make_spl(
+        name="demo_spl",
+        owner_id=owner.id,
+        latest_doi="10.5281/zenodo.1",
+        latest_file="demo_spl.uvl",
+        latest_version=1,
+    )
+    with test_client.application.app_context():
+        db.session.add(
+            SplRelease(
+                spl_id=spl.id,
+                version=1,
+                content_sha256="b" * 64,
+                doi="10.5281/zenodo.1",
+                filename="demo_spl.uvl",
+                state=RELEASE_PUBLISHED,
+                verification="unknown",
+                published_by_id=owner.id,
+            )
+        )
+        db.session.commit()
+
+    response = test_client.get(f"{PAGE_URL}/demo_spl")
+    page = response.get_data(as_text=True)
+
+    assert response.status_code == 200
+    assert "cannot be shown right now" in page
+    assert "https://www.uvlhub.io/doi/10.5281/zenodo.1/files/raw/demo_spl.uvl/" in page
+    # Published, and its file simply could not be read back: never "failed".
+    assert "Not verified" in page
+    assert "Outcome unknown" not in page
+
+
+def test_the_page_offers_the_command_that_starts_a_product(test_client, make_spl):
+    make_spl(name="demo_spl", latest_doi="10.5281/zenodo.1", latest_version=1)
+
+    page = test_client.get(f"{PAGE_URL}/demo_spl").get_data(as_text=True)
+
+    assert (
+        'data-command="splent product:create my_app --spl demo_spl --spl-doi 10.5281/zenodo.1"'
+        in page
+    )
+
+
+def test_a_line_with_nothing_published_offers_no_command(test_client, make_spl):
+    make_spl(name="demo_spl")
+
+    page = test_client.get(f"{PAGE_URL}/demo_spl").get_data(as_text=True)
+
+    assert "product:create" not in page

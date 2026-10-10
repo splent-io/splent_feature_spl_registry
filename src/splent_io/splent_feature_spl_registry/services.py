@@ -40,7 +40,7 @@ from flask import current_app
 from sqlalchemy.exc import IntegrityError
 from werkzeug.utils import secure_filename
 
-from splent_io.splent_feature_spl_registry import uvlhub
+from splent_io.splent_feature_spl_registry import feature_model, uvlhub
 from splent_io.splent_feature_spl_registry.gate import GateBusy, publishing_gate
 from splent_io.splent_feature_spl_registry.i18n import translate as _
 from splent_io.splent_feature_spl_registry.models import (
@@ -69,7 +69,10 @@ from splent_io.splent_feature_spl_registry.uvl import (
     parse_uvl_structure,
 )
 from splent_framework.services.BaseService import BaseService
-from splent_framework.services.service_locator import get_service_class
+from splent_framework.services.service_locator import (
+    get_service_class,
+    service_proxy,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +206,50 @@ class SplRegistryService(BaseService):
             for release in self.releases_for(spl)
         ]
         return payload
+
+    # ── The line's feature model, from the marketplace index ──────────
+
+    def marketplace_index(self) -> dict | None:
+        """The marketplace index, when the product installs the marketplace.
+
+        A SOFT dependency: the registry keeps only a pointer to each model, and
+        the parsed model lives in the index the marketplace feature serves. A
+        product without that feature, or one whose index cannot be read right
+        now, gets None and the public page still renders everything the
+        registry itself knows.
+        """
+        try:
+            index = service_proxy("MarketplaceService").index()
+        except Exception:  # noqa: BLE001 - absent, misconfigured or unreachable
+            logger.debug("The marketplace index is not available.", exc_info=True)
+            return None
+        if not isinstance(index, dict):
+            return None
+        # The marketplace answers an empty index when it could read neither
+        # its remote nor its local copy. That is "unavailable", not "this line
+        # has no features".
+        if not (index.get("spls") or index.get("features")):
+            return None
+        return index
+
+    def catalog_model(self, spl: Spl, link=None) -> dict:
+        """What the public page shows about the line's features.
+
+        ``status`` is ``ok`` with the readable model, ``not_indexed`` when the
+        index does not describe this line yet, or ``unavailable`` when there is
+        no index to read. ``stale`` says the index still describes an older
+        release than the registry's latest. ``link`` builds the URL of a
+        feature's marketplace page from its short name.
+        """
+        index = self.marketplace_index()
+        if index is None:
+            return {"status": "unavailable", "model": None, "stale": False}
+        entry = feature_model.find_line(index, spl.name)
+        model = feature_model.describe(entry, index, link) if entry else None
+        if model is None:
+            return {"status": "not_indexed", "model": None, "stale": False}
+        stale = bool(spl.latest_doi and model["doi"] and model["doi"] != spl.latest_doi)
+        return {"status": "ok", "model": model, "stale": stale}
 
     def publisher_label(self, user) -> str:
         """How to name a person publicly, without leaking their address.

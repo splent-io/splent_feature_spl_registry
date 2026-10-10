@@ -40,18 +40,25 @@ LAYOUTS = {
 }
 
 
-def _gettext(text, **variables):
-    return text % variables if variables else text
+def page_env() -> Environment:
+    """The templates with gettext installed the way Flask-Babel installs it.
+
+    Newstyle, so a translated sentence escapes the values put into it and
+    keeps the markup of a value that is already markup, which is how the page
+    puts a feature name in code inside a translated rule.
+    """
+    environment = Environment(
+        loader=ChoiceLoader([FileSystemLoader(str(TEMPLATES)), DictLoader(LAYOUTS)]),
+        autoescape=True,
+        extensions=["jinja2.ext.i18n"],
+    )
+    environment.install_null_translations(newstyle=True)
+    return environment
 
 
 @pytest.fixture
 def env():
-    environment = Environment(
-        loader=ChoiceLoader([FileSystemLoader(str(TEMPLATES)), DictLoader(LAYOUTS)]),
-        autoescape=True,
-    )
-    environment.globals["_"] = _gettext
-    return environment
+    return page_env()
 
 
 def _spl(**fields):
@@ -68,16 +75,28 @@ def _spl(**fields):
     return SimpleNamespace(**values)
 
 
-def _release(version, doi="10.5281/zenodo.21954373"):
+def _release(
+    version, doi="10.5281/zenodo.21954373", state="published", verification="match"
+):
     return SimpleNamespace(
         id=version,
         version=version,
         doi=doi,
-        state="published",
-        verification="match",
+        filename="demo_spl.uvl" if doi else "",
+        state=state,
+        verification=verification,
         completed_at=datetime(2026, 8, 15, 17, 3),
         created_at=datetime(2026, 8, 15, 17, 0),
     )
+
+
+def _links(doi, filename="demo_spl.uvl"):
+    if not doi:
+        return {"dataset": None, "file": None}
+    return {
+        "dataset": f"https://www.uvlhub.io/doi/{doi}/",
+        "file": f"https://www.uvlhub.io/doi/{doi}/files/raw/{filename}/",
+    }
 
 
 def _detail(env, layout="public_base.html", **context):
@@ -88,12 +107,41 @@ def _detail(env, layout="public_base.html", **context):
         "releases": [_release(2), _release(1, doi="")],
         "publishers": {2: "drorganvidez"},
         "owner": "drorganvidez",
-        "labels": {"published": "Published", "match": "Verified"},
+        "labels": routes_labels(),
+        "checks": checks_labels(),
         "configure_url": "/configurator/demo_spl",
         "lines_url": "/marketplace/spls",
+        "latest_links": _links("10.5281/zenodo.21954373"),
+        "release_links": {2: _links("10.5281/zenodo.21954373"), 1: _links("")},
+        "start_command": (
+            "splent product:create my_app --spl demo_spl "
+            "--spl-doi 10.5281/zenodo.21954373"
+        ),
+        "catalog": {"status": "unavailable", "model": None, "stale": False},
     }
     values.update(context)
     return env.get_template("spl_registry/detail.html").render(**values)
+
+
+def routes_labels():
+    return {
+        "reserved": "In progress",
+        "published": "Published",
+        "failed": "Refused",
+        "unknown": "Outcome unknown",
+        "draft": "Draft",
+        "blocked": "Blocked",
+    }
+
+
+def checks_labels():
+    return {
+        "pending": "Not verified",
+        "unknown": "Not verified",
+        "match": "Verified, identical",
+        "mismatch": "Different from what was sent",
+        "imported": "Imported",
+    }
 
 
 def _not_found(env, layout="public_base.html", **context):
@@ -122,7 +170,14 @@ def test_a_doi_is_never_broken_at_any_character(env):
 def test_every_release_cell_names_its_column_for_the_stacked_layout(env):
     page = _detail(env)
 
-    for label in ("Version", "DOI", "Date", "Published by", "State", "Content"):
+    for label in (
+        "Version",
+        "DOI",
+        "Date",
+        "Published by",
+        "Model file",
+        "Verification",
+    ):
         assert f'data-label="{label}"' in page
 
 

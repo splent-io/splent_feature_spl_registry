@@ -9,11 +9,13 @@ RegistryError carrying its own status code, so the rules live in exactly one
 place.
 """
 
+import re
+
 from flask import current_app, g, jsonify, render_template, request, url_for
 from flask_babel import gettext as _
 
 from splent_io.splent_feature_apikeys.decorators import require_token
-from splent_io.splent_feature_spl_registry import spl_registry_bp
+from splent_io.splent_feature_spl_registry import spl_registry_bp, uvlhub
 from splent_io.splent_feature_spl_registry.services import RegistryError
 from splent_framework.services.service_locator import service_proxy
 
@@ -22,6 +24,14 @@ registry_service = service_proxy("SplRegistryService")
 # The scope apikeys grants for writing to the registry. Reading needs none:
 # the listings are public.
 WRITE_SCOPE = "write_spl"
+
+# The product name the "start a product" command uses, the configurator's own
+# default, so the two pages hand out the same recipe.
+START_PRODUCT_NAME = "my_app"
+# Values that end up in a command a person pastes into a shell: only a plain
+# line name and a plain DOI, never anything a shell would read as more.
+_SPL_NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
+_DOI_RE = re.compile(r"10\.\d{4,9}/[A-Za-z0-9._/:-]+")
 
 
 def _error(exc: RegistryError):
@@ -62,6 +72,38 @@ def _page_links(spl) -> dict:
         configure_url = url_for("configurator.configure", spl_name=spl.name)
     lines_url = url_for("marketplace.spls") if "marketplace.spls" in views else None
     return {"configure_url": configure_url, "lines_url": lines_url}
+
+
+def _feature_link():
+    """How to link a feature to its marketplace page, or None without one."""
+    if "marketplace.detail" not in current_app.view_functions:
+        return None
+    return lambda short: url_for("marketplace.detail", short=short)
+
+
+def start_command(spl) -> str | None:
+    """The command that creates a product on the line's latest release.
+
+    None for a line with no published model, which a new product could not
+    fetch, and for anything that would not be one plain word in a shell.
+    """
+    doi = (spl.latest_doi or "").strip()
+    if not _SPL_NAME_RE.fullmatch(spl.name or "") or not _DOI_RE.fullmatch(doi):
+        return None
+    return (
+        f"splent product:create {START_PRODUCT_NAME} --spl {spl.name} --spl-doi {doi}"
+    )
+
+
+def _model_links(spl, doi: str, filename: str) -> dict:
+    """Where one published model can be read: its dataset page and its file."""
+    if not _DOI_RE.fullmatch(doi or ""):
+        return {"dataset": None, "file": None}
+    mirror = spl.uvl_mirror or ""
+    return {
+        "dataset": uvlhub.dataset_url_for(mirror, doi),
+        "file": uvlhub.raw_url_for(mirror, doi, filename) if filename else None,
+    }
 
 
 # =====================================================================
@@ -163,20 +205,42 @@ def detail(name):
         },
         owner=registry_service.publisher_label(spl.owner),
         labels=_state_labels(),
+        checks=_verification_labels(),
+        latest_links=_model_links(spl, spl.latest_doi, spl.latest_file),
+        release_links={
+            release.id: _model_links(spl, release.doi, release.filename)
+            for release in releases
+        },
+        start_command=start_command(spl),
+        catalog=registry_service.catalog_model(spl, _feature_link()),
     )
 
 
 def _state_labels() -> dict:
-    """User visible wording for the stored state names."""
+    """User visible wording for the stored state names of a line or a release."""
     return {
         "reserved": _("In progress"),
         "published": _("Published"),
         "failed": _("Refused"),
         "unknown": _("Outcome unknown"),
-        "match": _("Verified"),
-        "mismatch": _("Does not match"),
-        "pending": _("Not checked"),
-        "imported": _("Imported"),
         "draft": _("Draft"),
         "blocked": _("Blocked"),
+    }
+
+
+def _verification_labels() -> dict:
+    """What the read back after publishing found, for a published release.
+
+    Its own wording on purpose. It used to share the state labels, and both
+    vocabularies have an "unknown": a published release whose file simply
+    could not be read back then read "Outcome unknown", as if the publication
+    itself had failed. A check that did not run, or could not finish, says
+    nothing against the release.
+    """
+    return {
+        "pending": _("Not verified"),
+        "unknown": _("Not verified"),
+        "match": _("Verified, identical"),
+        "mismatch": _("Different from what was sent"),
+        "imported": _("Imported"),
     }
