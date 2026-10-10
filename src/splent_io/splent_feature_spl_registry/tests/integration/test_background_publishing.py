@@ -83,6 +83,13 @@ def lost_second_version(registry, developer, valid_uvl, uvlhub_accepts):
     return release
 
 
+def asked_twice(registry, developer, background_jobs, version=2):
+    """Ask about a release, let the look it started run, and ask again."""
+    registry.release_status("demo_spl", version, developer)
+    background_jobs.run_all()
+    return registry.release_status("demo_spl", version, developer)
+
+
 def reserved_row(registry, spl, version, content, age=timedelta(0), **fields):
     release = SplRelease(
         spl_id=spl.id,
@@ -189,12 +196,12 @@ def test_a_second_model_waits_for_the_first_to_finish(
 
 
 def test_an_unknown_release_is_found_by_its_bytes(
-    registry, developer, lost_second_version, uvlhub_lineage
+    registry, developer, lost_second_version, uvlhub_lineage, background_jobs
 ):
     uvlhub_lineage["mint"](FIRST_DOI, 42, "anything")
     uvlhub_lineage["mint"](FOUND_DOI, 43, SECOND_UVL)
 
-    status = registry.release_status("demo_spl", 2, developer)
+    status = asked_twice(registry, developer, background_jobs)
 
     spl = registry.get_by_name("demo_spl")
     assert status["state"] == RELEASE_PUBLISHED
@@ -206,32 +213,35 @@ def test_an_unknown_release_is_found_by_its_bytes(
 
 
 def test_different_bytes_under_a_new_doi_settle_nothing(
-    registry, developer, lost_second_version, uvlhub_lineage
+    registry, developer, lost_second_version, uvlhub_lineage, background_jobs
 ):
     uvlhub_lineage["mint"](FOUND_DOI, 43, "somebody else's model")
 
-    status = registry.release_status("demo_spl", 2, developer)
+    status = asked_twice(registry, developer, background_jobs)
 
     assert status["state"] == RELEASE_UNKNOWN
     assert registry.get_by_name("demo_spl").latest_doi == FIRST_DOI
 
 
 def test_a_doi_the_line_already_holds_is_never_downloaded(
-    registry, developer, lost_second_version, uvlhub_lineage
+    registry, developer, lost_second_version, uvlhub_lineage, background_jobs
 ):
     uvlhub_lineage["mint"](FIRST_DOI, 42, SECOND_UVL)
 
-    status = registry.release_status("demo_spl", 2, developer)
+    status = asked_twice(registry, developer, background_jobs)
 
     assert status["state"] == RELEASE_UNKNOWN
     assert uvlhub_lineage["read"] == []
 
 
 def test_uvlhub_is_asked_at_most_once_a_minute(
-    registry, developer, lost_second_version, uvlhub_lineage
+    registry, developer, lost_second_version, uvlhub_lineage, background_jobs
 ):
     registry.release_status("demo_spl", 2, developer)
     registry.release_status("demo_spl", 2, developer)
+    background_jobs.run_all()
+    registry.release_status("demo_spl", 2, developer)
+    background_jobs.run_all()
 
     assert len(uvlhub_lineage["asked"]) == 1
 
@@ -240,50 +250,62 @@ def test_uvlhub_is_asked_at_most_once_a_minute(
     assert len(uvlhub_lineage["asked"]) == 2
 
 
+def test_asking_answers_at_once_and_leaves_the_look_to_the_background(
+    registry, developer, lost_second_version, uvlhub_lineage, background_jobs
+):
+    uvlhub_lineage["mint"](FOUND_DOI, 43, SECOND_UVL)
+
+    status = registry.release_status("demo_spl", 2, developer)
+
+    assert status["state"] == RELEASE_UNKNOWN
+    assert uvlhub_lineage["asked"] == []
+    assert len(background_jobs.pending) == 1
+
+
 def test_a_reservation_still_in_its_time_is_not_looked_for(
-    registry, developer, make_spl, uvlhub_lineage
+    registry, developer, make_spl, uvlhub_lineage, background_jobs
 ):
     spl = make_spl(owner_id=developer.id, uvlhub_dataset_id=42)
     reserved_row(registry, spl, 1, SECOND_UVL)
 
-    status = registry.release_status("demo_spl", 1, developer)
+    status = asked_twice(registry, developer, background_jobs, version=1)
 
     assert status["state"] == RELEASE_RESERVED
     assert uvlhub_lineage["asked"] == []
 
 
 def test_an_abandoned_reservation_that_is_not_found_becomes_unknown(
-    registry, developer, make_spl, uvlhub_lineage
+    registry, developer, make_spl, uvlhub_lineage, background_jobs
 ):
     spl = make_spl(owner_id=developer.id, uvlhub_dataset_id=42)
     reserved_row(registry, spl, 1, SECOND_UVL, age=timedelta(days=1))
 
-    status = registry.release_status("demo_spl", 1, developer)
+    status = asked_twice(registry, developer, background_jobs, version=1)
 
     assert status["state"] == RELEASE_UNKNOWN
 
 
 def test_an_abandoned_reservation_is_found_by_its_bytes(
-    registry, developer, make_spl, uvlhub_lineage
+    registry, developer, make_spl, uvlhub_lineage, background_jobs
 ):
     spl = make_spl(owner_id=developer.id, uvlhub_dataset_id=42)
     reserved_row(registry, spl, 1, SECOND_UVL, age=timedelta(days=1))
     uvlhub_lineage["mint"](FOUND_DOI, 42, SECOND_UVL)
 
-    status = registry.release_status("demo_spl", 1, developer)
+    status = asked_twice(registry, developer, background_jobs, version=1)
 
     assert status["state"] == RELEASE_PUBLISHED
     assert status["doi"] == FOUND_DOI
 
 
 def test_with_no_dataset_to_look_in_nothing_is_asked(
-    registry, developer, make_spl, uvlhub_lineage
+    registry, developer, make_spl, uvlhub_lineage, background_jobs
 ):
     """An upload that never reported back left no dataset id behind."""
     spl = make_spl(owner_id=developer.id)
     reserved_row(registry, spl, 1, SECOND_UVL, age=timedelta(days=1))
 
-    status = registry.release_status("demo_spl", 1, developer)
+    status = asked_twice(registry, developer, background_jobs, version=1)
 
     assert status["state"] == RELEASE_UNKNOWN
     assert uvlhub_lineage["asked"] == []
@@ -337,7 +359,7 @@ def test_reconcile_all_settles_what_it_finds_and_reports_the_rest(
 
 
 def test_only_the_owner_follows_a_release(
-    registry, lost_second_version, stranger, uvlhub_lineage
+    registry, lost_second_version, stranger, uvlhub_lineage, background_jobs
 ):
     from splent_io.splent_feature_auth.models import User
 
@@ -347,6 +369,7 @@ def test_only_the_owner_follows_a_release(
 
     assert caught.value.status == 403
     assert uvlhub_lineage["asked"] == []
+    assert background_jobs.pending == []
 
 
 def test_a_release_that_does_not_exist_is_a_404(registry, developer, make_spl):

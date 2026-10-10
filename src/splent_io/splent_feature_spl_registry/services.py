@@ -1266,9 +1266,10 @@ class SplRegistryService(BaseService):
     def release_status(self, name: str, version: int, user) -> dict:
         """How one publication stands, for the developer who sent it.
 
-        An undetermined release is looked for on UVLHub first, at most once a
-        minute, so asking how it went is also what finds a DOI that was minted
-        after the publication stopped listening.
+        Asking about an undetermined release also starts a look for its DOI on
+        UVLHub, at most once a minute. The look runs in the background, so this
+        answers at once with what is known now, and a later question gets what
+        the look found.
         """
         spl = self.repository.get_by_name(name)
         if spl is None or self._hidden_from(spl, user):
@@ -1288,12 +1289,35 @@ class SplRegistryService(BaseService):
                 ),
                 404,
             )
-        if self.reconcile(release):
-            release = self.releases.get_by_id(release.id) or release
-            spl = self.repository.get_by_id(spl.id) or spl
+        self._look_for(release)
         result = self._result(spl, release)
         result["detail"] = release.detail or ""
         return result
+
+    def _due_for_a_look(self, release) -> bool:
+        """Undetermined, and not looked for in the last minute."""
+        if not self.is_undetermined(release):
+            return False
+        last = as_utc(release.checked_at)
+        interval = timedelta(seconds=RECONCILE_INTERVAL_SECONDS)
+        return last is None or utcnow() - last >= interval
+
+    def _look_for(self, release) -> None:
+        """Start looking for an undetermined release's DOI, without waiting.
+
+        The time of the look is written before it starts, so the questions
+        that arrive while it runs do not start another one.
+        """
+        if not self._due_for_a_look(release):
+            return
+        self.releases.update(release.id, checked_at=utcnow())
+        jobs.start(self._reconcile_by_id, release.id)
+
+    def _reconcile_by_id(self, release_id: int) -> None:
+        """:meth:`reconcile`, for a job that only carries the id."""
+        release = self.releases.get_by_id(release_id)
+        if release is not None:
+            self.reconcile(release, force=True)
 
     def reconcile(self, release, force: bool = False) -> bool:
         """Look on UVLHub for the DOI of a release nobody knows the outcome of.
@@ -1312,14 +1336,11 @@ class SplRegistryService(BaseService):
         Asked at most once a minute per release unless ``force``. Returns True
         when it settled the release as published.
         """
-        if not self.is_undetermined(release):
+        if not (
+            self.is_undetermined(release) if force else self._due_for_a_look(release)
+        ):
             return False
-        now = utcnow()
-        last = as_utc(release.checked_at)
-        interval = timedelta(seconds=RECONCILE_INTERVAL_SECONDS)
-        if not force and last is not None and now - last < interval:
-            return False
-        self.releases.update(release.id, checked_at=now)
+        self.releases.update(release.id, checked_at=utcnow())
 
         spl = self.repository.get_by_id(release.spl_id)
         if spl is None:
