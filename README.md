@@ -33,17 +33,44 @@ whether a DOI was minted, and the honest answer ("I do not know") gets replaced
 by the tempting one ("try again"), which mints a second permanent DOI for the
 same model.
 
-A release therefore settles into one of three states, and only one of them is
-safe to retry:
+A release is `reserved` while it is being published, and settles into one of
+three states. Sending the same bytes again never mints a second DOI, whatever
+the state:
 
-| state       | meaning                                    | retry |
-|-------------|--------------------------------------------|-------|
-| `published` | UVLHub minted a DOI, recorded here         | not needed, republishing the same bytes is idempotent |
-| `failed`    | UVLHub refused. Nothing was minted         | yes   |
-| `unknown`   | No answer after the irreversible call      | **no**, an administrator settles it first |
+| state       | meaning                                    | the same bytes sent again |
+|-------------|--------------------------------------------|---------------------------|
+| `published` | UVLHub minted a DOI, recorded here         | answered with that DOI |
+| `failed`    | UVLHub refused. Nothing was minted         | sent again |
+| `unknown`   | No answer after the irreversible call      | looked for on UVLHub first, answered with its DOI once found, refused until then |
 
-`splent feature:spl_registry stuck` lists the undetermined ones and
-`... settle <spl> <version> [--doi ...]` records what was found.
+A 5xx on the call that mints is `unknown`, not `failed`. A proxy in front of
+UVLHub answers 504 when it stops waiting, while UVLHub carries on and mints.
+
+Settlements are conditional updates. Whichever of the publication and the
+search below settles a release second never erases what the first learned. A
+late timeout never overwrites a DOI, and a DOI from UVLHub lands over a guess.
+
+## Answering at once, and finding a mint that lost track
+
+Minting a DOI waits on Zenodo, and a new version is six Zenodo calls in a row,
+which can take minutes. A client that sends `Prefer: respond-async` gets `202`
+as soon as the release is reserved, with a `Location` to follow it at, and the
+relay runs in a thread with an application context of its own. A client that
+does not ask gets the answer it always got, once the DOI exists. `splent
+spl:publish` asks, and follows the release until it settles.
+
+A release nobody knows the outcome of, `unknown` or `reserved` for longer than
+any call could take, is looked for on UVLHub. The registry walks the versions
+of the line's dataset, downloads every DOI the line does not hold yet, and
+settles the release as `published` only when the bytes UVLHub serves hash to
+the sha256 recorded at reservation. Nothing short of that settles it. It looks
+when the release's owner asks about it (in the background, at most once a
+minute), when the same model is sent again, and when an administrator runs
+`splent feature:spl_registry reconcile`. `settle` is left for the rare release
+whose bytes UVLHub never serves.
+
+Only one release of a line is published at a time. Each version is minted on
+top of the one before, so a second model sent meanwhile is refused with `409`.
 
 ## Endpoints
 
@@ -52,12 +79,19 @@ safe to retry:
 | GET    | `/api/v1/spls`                  | public             |
 | GET    | `/api/v1/spls/<name>`           | public             |
 | POST   | `/api/v1/spls/<name>/releases`  | Bearer, `write_spl` |
+| GET    | `/api/v1/spls/<name>/releases/<version>` | Bearer, `write_spl`, the line's owner |
 | GET    | `/marketplace/spls/<name>`      | public page        |
 
 ```bash
 curl -X POST https://<marketplace>/api/v1/spls/my_line/releases \
      -H "Authorization: Bearer splent_..." \
+     -H "Prefer: respond-async" \
      -F "file=@my_line.uvl"
+# 202, Location: /api/v1/spls/my_line/releases/3
+
+curl https://<marketplace>/api/v1/spls/my_line/releases/3 \
+     -H "Authorization: Bearer splent_..."
+# {"state": "published", "doi": "10.5281/zenodo...", ...}
 ```
 
 ## Configuration
@@ -68,9 +102,11 @@ Every variable has a working default; the feature runs with no `.env` entry.
 |--------------------------------------|--------------------------|--------------|
 | `UVLHUB_API_KEY`                     | (none)                   | the single server-side key. Without it the write path answers 503 |
 | `UVLHUB_URL`                         | `https://www.uvlhub.io`  | which instance to relay to |
-| `SPL_REGISTRY_PUBLISHING_ENABLED`    | `true`                   | kill switch. `false` closes publishing and leaves every read path up |
+| `SPL_REGISTRY_PUBLISHING_ENABLED`    | `false`                  | the arming switch. Publishing answers 503 until a deployment turns it on, and every read path stays up either way |
 | `SPL_REGISTRY_VERIFY_PUBLISHED`      | `true`                   | download the published file and compare it byte for byte |
+| `SPL_REGISTRY_GATE_TIMEOUT_SECONDS`  | `10`                     | how long a publication waits for the gate that serialises the quota count |
 | `SPL_REGISTRY_UVLHUB_TIMEOUT`        | `60`                     | seconds per UVLHub call |
+| `SPL_REGISTRY_UVLHUB_PUBLISH_TIMEOUT` | `600`                   | seconds the two calls that mint a DOI may wait on Zenodo |
 | `SPL_REGISTRY_QUOTA_WINDOW_HOURS`    | `24`                     | the rolling window every quota is counted over |
 | `SPL_REGISTRY_MAX_RELEASES_PER_USER` | `10`                     | per developer, per window |
 | `SPL_REGISTRY_MAX_RELEASES_PER_SPL`  | `5`                      | per product line, per window |
@@ -123,6 +159,7 @@ that is sent. There is no affiliation and no ORCID to send.
 splent db:seed
 splent feature:spl_registry list
 splent feature:spl_registry stuck [--hours 1]
+splent feature:spl_registry reconcile [<spl>]
 splent feature:spl_registry settle <spl> <version> [--doi ...] [--note ...]
 splent feature:spl_registry set-owner <spl> <email>
 splent feature:spl_registry visibility <spl> public|withdrawn
