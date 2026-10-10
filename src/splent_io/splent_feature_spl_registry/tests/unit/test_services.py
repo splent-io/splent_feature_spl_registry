@@ -120,6 +120,22 @@ def service(test_app):
         instance.key_calls = MagicMock()
         instance.releases.next_version.return_value = 1
         instance.releases.get_by_content.return_value = None
+        # Nothing else of the line is being published, and nothing of it is
+        # waiting to be found on UVLHub.
+        instance.releases.in_flight_for_spl.return_value = None
+        instance.releases.list_undetermined.return_value = []
+        # A settlement is a conditional UPDATE in the real repository, which is
+        # proved against the database at the integration level. Here it is
+        # routed through update(), so every test reads what was written in one
+        # place.
+        # And it hands back a release with a real version number, which the
+        # pointer is compared against.
+        instance.releases.update.return_value = fake_release()
+        instance.releases.settle.side_effect = (
+            lambda release_id, _from_states, **fields: instance.releases.update(
+                release_id, **fields
+            )
+        )
         # The ceilings count calls on the shared key, not release rows.
         instance.key_calls.count_recent.return_value = 0
         instance.key_calls.count_recent_for_user.return_value = 0

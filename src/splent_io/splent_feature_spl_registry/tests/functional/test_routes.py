@@ -35,15 +35,18 @@ def uvl_part(content, filename="demo_spl.uvl", field="file"):
     return {field: (io.BytesIO(content), filename)}
 
 
-def post_release(client, token, content, name="demo_spl", **extra):
+def post_release(client, token, content, name="demo_spl", headers=None, **extra):
     data = uvl_part(content)
     data.update(extra)
     return client.post(
         releases_url(name),
-        headers=auth(token),
+        headers={**auth(token), **(headers or {})},
         data=data,
         content_type="multipart/form-data",
     )
+
+
+ASYNC = {"Prefer": "respond-async"}
 
 
 # =====================================================================
@@ -251,6 +254,81 @@ def test_a_dataset_id_in_the_request_is_ignored(
     post_release(test_client, owner_token, valid_uvl, dataset_id="999")
 
     assert uvlhub_accepts["new_versions"][0]["dataset_id"] == 7
+
+
+# =====================================================================
+# Prefer: respond-async, and following the release
+# =====================================================================
+
+
+def test_a_client_that_prefers_async_gets_202_and_where_to_follow_it(
+    test_client, owner_token, valid_uvl, uvlhub_accepts, background_jobs
+):
+    response = post_release(test_client, owner_token, valid_uvl, headers=ASYNC)
+
+    assert response.status_code == 202
+    body = response.get_json()
+    assert body["accepted"] is True
+    assert body["state"] == "reserved"
+    assert body["status_url"] == f"{releases_url()}/1"
+    assert response.headers["Location"] == body["status_url"]
+    assert response.headers["Preference-Applied"] == "respond-async"
+    assert uvlhub_accepts["uploads"] == []
+
+
+def test_following_the_release_shows_how_it_ended(
+    test_client, owner_token, valid_uvl, uvlhub_accepts, background_jobs
+):
+    post_release(test_client, owner_token, valid_uvl, headers=ASYNC)
+    before = test_client.get(f"{releases_url()}/1", headers=auth(owner_token))
+    with test_client.application.app_context():
+        background_jobs.run_all()
+    after = test_client.get(f"{releases_url()}/1", headers=auth(owner_token))
+
+    assert before.status_code == 200
+    assert before.get_json()["state"] == "reserved"
+    assert after.get_json()["state"] == "published"
+    assert after.get_json()["doi"] == "10.5072/zenodo.1"
+    assert after.get_json()["uvl"]["file"] == "demo_spl.uvl"
+
+
+def test_a_client_that_does_not_ask_gets_the_answer_it_always_got(
+    test_client, owner_token, valid_uvl, uvlhub_accepts, background_jobs
+):
+    response = post_release(test_client, owner_token, valid_uvl)
+
+    assert response.status_code == 201
+    assert response.get_json()["doi"] == "10.5072/zenodo.1"
+    assert background_jobs.pending == []
+
+
+def test_following_a_release_needs_a_token(test_client, make_spl, owner):
+    make_spl(name="demo_spl", owner_id=owner.id)
+
+    response = test_client.get(f"{releases_url()}/1")
+
+    assert response.status_code == 401
+
+
+def test_another_developer_cannot_follow_the_release(
+    test_client, owner_token, stranger_token, valid_uvl, uvlhub_accepts
+):
+    post_release(test_client, owner_token, valid_uvl, headers=ASYNC)
+
+    response = test_client.get(f"{releases_url()}/1", headers=auth(stranger_token))
+
+    assert response.status_code == 403
+
+
+def test_a_release_that_does_not_exist_answers_404(
+    test_client, owner_token, make_spl, owner
+):
+    make_spl(name="demo_spl", owner_id=owner.id)
+
+    response = test_client.get(f"{releases_url()}/9", headers=auth(owner_token))
+
+    assert response.status_code == 404
+    assert response.get_json()["code"] == "unknown_release"
 
 
 # =====================================================================

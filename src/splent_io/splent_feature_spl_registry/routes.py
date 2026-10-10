@@ -1,8 +1,8 @@
 """The registry over HTTP.
 
-Three JSON endpoints and one page. The publishing one carries a splent token;
-the rest are public, because the splent CLI and the marketplace index builder
-read them, and neither of those has an account.
+Four JSON endpoints and one page. Publishing, and following a publication,
+carry a splent token; the rest are public, because the splent CLI and the
+marketplace index builder read them, and neither of those has an account.
 
 Nothing in here decides policy. Every refusal comes out of the service as a
 RegistryError carrying its own status code, so the rules live in exactly one
@@ -24,6 +24,11 @@ registry_service = service_proxy("SplRegistryService")
 # The scope apikeys grants for writing to the registry. Reading needs none:
 # the listings are public.
 WRITE_SCOPE = "write_spl"
+
+# RFC 7240. A client that sends it gets 202 as soon as the release is reserved
+# and follows it at the status URL. A client that does not, which is every
+# splent CLI older than this feature, gets the answer it always got.
+PREFER_ASYNC = "respond-async"
 
 # The product name the "start a product" command uses, the configurator's own
 # default, so the two pages hand out the same recipe.
@@ -142,6 +147,19 @@ def api_get_spl(name):
 # =====================================================================
 
 
+def _prefers_async() -> bool:
+    """Whether the request carries ``Prefer: respond-async``."""
+    preferences = request.headers.get("Prefer", "")
+    return any(
+        part.split("=", 1)[0].strip().lower() == PREFER_ASYNC
+        for part in preferences.replace(";", ",").split(",")
+    )
+
+
+def _status_url(name: str, version) -> str:
+    return url_for("spl_registry.api_release_status", name=name, version=version)
+
+
 @spl_registry_bp.route("/api/v1/spls/<name>/releases", methods=["POST"])
 @require_token(WRITE_SCOPE)
 def api_create_release(name):
@@ -150,17 +168,47 @@ def api_create_release(name):
     The developer sends one .uvl file and their splent token. They never hold
     UVLHub credentials and never name a UVLHub dataset: the marketplace relays
     with its own key, onto the dataset recorded for this line.
+
+    With ``Prefer: respond-async`` the answer is 202 the moment the release is
+    reserved, with a ``Location`` to follow it at, and UVLHub is called in the
+    background.
     """
+    background = _prefers_async()
     try:
         result = registry_service.publish_release(
             name,
             request.files,
             g.api_user,
             description=request.form.get("description"),
+            background=background,
         )
     except RegistryError as exc:
         return _error(exc)
+    if result.get("version"):
+        result["status_url"] = _status_url(name, result["version"])
+    if result.get("accepted"):
+        response = jsonify(result)
+        response.headers["Location"] = result["status_url"]
+        response.headers["Preference-Applied"] = PREFER_ASYNC
+        return response, 202
     return jsonify(result), 200 if result.get("idempotent") else 201
+
+
+@spl_registry_bp.route("/api/v1/spls/<name>/releases/<int:version>", methods=["GET"])
+@require_token(WRITE_SCOPE)
+def api_release_status(name, version):
+    """How one publication stands, for the developer who sent it.
+
+    Behind the token that publishes, because asking about a release that never
+    reported back makes the registry go and look for it on UVLHub, and that is
+    spent on the marketplace's key.
+    """
+    try:
+        result = registry_service.release_status(name, version, g.api_user)
+    except RegistryError as exc:
+        return _error(exc)
+    result["status_url"] = _status_url(name, version)
+    return jsonify(result), 200
 
 
 # =====================================================================

@@ -69,6 +69,12 @@ def inject_config(app):
             "SPL_REGISTRY_UVLHUB_TIMEOUT": int(
                 os.getenv("SPL_REGISTRY_UVLHUB_TIMEOUT", "60")
             ),
+            # Seconds to wait on the two calls that mint a DOI. They wait on
+            # Zenodo and run in the background, so they get far longer than
+            # the rest: giving up early does not stop UVLHub minting.
+            "SPL_REGISTRY_UVLHUB_PUBLISH_TIMEOUT": int(
+                os.getenv("SPL_REGISTRY_UVLHUB_PUBLISH_TIMEOUT", "600")
+            ),
             # After publishing, download the file from UVLHub and compare it
             # with what was sent, the way `splent spl:publish` did.
             "SPL_REGISTRY_VERIFY_PUBLISHED": _truthy(

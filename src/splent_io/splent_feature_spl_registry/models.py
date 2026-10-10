@@ -35,8 +35,8 @@ from splent_framework.db import db
 # terminal states are deliberately distinct: only FAILED is safe to retry.
 
 # Row written, UVLHub not called yet or the call is still in flight. A row left
-# in this state means the process died mid publication, so the outcome is
-# unknown until someone looks.
+# in this state for longer than any call could take means the process died mid
+# publication, so the outcome is unknown until the registry looks.
 RELEASE_RESERVED = "reserved"
 # UVLHub minted a DOI and it is recorded here.
 RELEASE_PUBLISHED = "published"
@@ -45,11 +45,26 @@ RELEASE_PUBLISHED = "published"
 RELEASE_FAILED = "failed"
 # UVLHub could not be reached, timed out, or answered something unreadable
 # after the irreversible call started. A DOI may or may not exist. Retrying
-# blindly could mint a second permanent DOI for the same model, so it does not
-# happen automatically.
+# blindly could mint a second permanent DOI for the same model, so it never
+# happens. The registry looks instead: a DOI that UVLHub serves these exact
+# bytes under settles the release as published, and nothing else settles it.
 RELEASE_UNKNOWN = "unknown"
 
 TERMINAL_STATES = (RELEASE_PUBLISHED, RELEASE_FAILED, RELEASE_UNKNOWN)
+
+# Which states each settlement may overwrite. Two parties can settle the same
+# release: the publication itself, when UVLHub finally answers, and the
+# registry looking for its DOI because it took too long. Whichever arrives
+# second must not erase what the first one learned.
+#
+# A DOI from UVLHub is the strongest evidence there is, so it lands over
+# anything that is not already a DOI. A refusal lands over a guess. "Nobody
+# knows" only ever lands on a row nobody has settled yet.
+SETTLES_FROM = {
+    RELEASE_PUBLISHED: (RELEASE_RESERVED, RELEASE_UNKNOWN, RELEASE_FAILED),
+    RELEASE_FAILED: (RELEASE_RESERVED, RELEASE_UNKNOWN),
+    RELEASE_UNKNOWN: (RELEASE_RESERVED,),
+}
 
 # ── Verification outcomes ─────────────────────────────────────────────
 # After publishing, the raw file is downloaded from UVLHub and compared with
@@ -298,6 +313,10 @@ class SplRelease(db.Model):
 
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
     completed_at = db.Column(db.DateTime)
+    # The last time the registry asked UVLHub whether this release minted a
+    # DOI. Only an undetermined release is ever asked about, and never more
+    # than once a minute, however often its publisher polls.
+    checked_at = db.Column(db.DateTime, nullable=True)
 
     spl = db.relationship("Spl", back_populates="releases")
     published_by = db.relationship("User", foreign_keys=[published_by_id])

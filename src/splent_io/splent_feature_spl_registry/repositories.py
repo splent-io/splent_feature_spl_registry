@@ -22,14 +22,18 @@ hope.
 
 from __future__ import annotations
 
-from sqlalchemy import func, select
+from datetime import timedelta
+
+from sqlalchemy import func, or_, select, update
 
 from splent_io.splent_feature_spl_registry.models import (
     RELEASE_PUBLISHED,
     RELEASE_RESERVED,
+    RELEASE_UNKNOWN,
     Spl,
     SplKeyCall,
     SplRelease,
+    utcnow,
     window_start,
 )
 from splent_framework.repositories.BaseRepository import BaseRepository
@@ -136,6 +140,71 @@ class SplReleaseRepository(BaseRepository):
             .order_by(SplRelease.version.desc())
             .limit(1)
         ).first()
+
+    def settle(self, release_id: int, from_states, **fields) -> SplRelease | None:
+        """Write a settlement, but only over a row still in one of ``from_states``.
+
+        One UPDATE with the state in its WHERE clause, so the check and the
+        write cannot be split by another worker settling the same row in
+        between. Returns the row as it now stands, or None when it had already
+        moved on and nothing was written.
+        """
+        result = self.session.execute(
+            update(SplRelease)
+            .where(SplRelease.id == release_id, SplRelease.state.in_(from_states))
+            .values(**fields)
+            .execution_options(synchronize_session=False)
+        )
+        self.session.commit()
+        if result.rowcount != 1:
+            return None
+        release = self.session.get(SplRelease, release_id)
+        if release is not None:
+            self.session.refresh(release)
+        return release
+
+    def in_flight_for_spl(self, spl_id: int, stale_after_seconds: int):
+        """A reserved release of this line that may still be publishing.
+
+        Older than ``stale_after_seconds`` it cannot be: every call it makes is
+        bounded by a timeout, so whoever was working on it is gone.
+        """
+        cutoff = (utcnow() - timedelta(seconds=stale_after_seconds)).replace(
+            tzinfo=None
+        )
+        return self.session.scalars(
+            select(SplRelease)
+            .where(
+                SplRelease.spl_id == spl_id,
+                SplRelease.state == RELEASE_RESERVED,
+                SplRelease.created_at >= cutoff,
+            )
+            .limit(1)
+        ).first()
+
+    def list_undetermined(
+        self, stale_after_seconds: int, spl_id: int | None = None
+    ) -> list[SplRelease]:
+        """Releases nobody knows the outcome of: unknown, or reserved too long.
+
+        A reserved row younger than ``stale_after_seconds`` is left out, since
+        its publication may still be running and will answer for itself.
+        """
+        cutoff = (utcnow() - timedelta(seconds=stale_after_seconds)).replace(
+            tzinfo=None
+        )
+        statement = select(SplRelease).where(
+            or_(
+                SplRelease.state == RELEASE_UNKNOWN,
+                (SplRelease.state == RELEASE_RESERVED)
+                & (SplRelease.created_at < cutoff),
+            )
+        )
+        if spl_id is not None:
+            statement = statement.where(SplRelease.spl_id == spl_id)
+        return list(
+            self.session.scalars(statement.order_by(SplRelease.created_at.asc())).all()
+        )
 
     def list_stuck(self, older_than_hours: int = 1) -> list[SplRelease]:
         """Reserved rows old enough that nobody is still working on them.

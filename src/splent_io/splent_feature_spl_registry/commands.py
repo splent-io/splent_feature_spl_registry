@@ -5,6 +5,7 @@ product's Flask app context::
 
     splent feature:spl_registry list
     splent feature:spl_registry stuck
+    splent feature:spl_registry reconcile [<spl>]
     splent feature:spl_registry settle <spl> <version> [--doi ...]
     splent feature:spl_registry set-owner <spl> <email>
     splent feature:spl_registry visibility <spl> public|withdrawn
@@ -92,8 +93,8 @@ def stuck(hours):
     """Releases whose outcome nobody knows.
 
     A row reserved long ago is a publication that was sent to UVLHub and never
-    reported back. A DOI may exist for it. Nothing here guesses: check the
-    dataset on UVLHub, then record the answer with `settle`.
+    reported back. A DOI may exist for it. Nothing here guesses: `reconcile`
+    looks for it on UVLHub, and `settle` records what a person found.
     """
     service = SplRegistryService()
     rows = list(service.stuck_releases(hours))
@@ -117,6 +118,39 @@ def stuck(hours):
         )
         if release.detail:
             click.echo(f"       {release.detail}")
+
+
+@click.command("reconcile")
+@click.argument("spl_name", required=False)
+def reconcile(spl_name):
+    """Look on UVLHub for the DOI of every release whose outcome is unknown.
+
+    A release is settled only when UVLHub serves exactly its bytes under a DOI
+    the line does not hold yet. Anything else stays as it is, for `settle`.
+    """
+    service = SplRegistryService()
+    spl = None
+    if spl_name:
+        spl = service.get_by_name(spl_name)
+        if spl is None:
+            click.secho(f"  No product line called {spl_name}.", fg="red")
+            raise SystemExit(1)
+
+    outcomes = service.reconcile_all(spl)
+    if not outcomes:
+        click.secho("  Nothing is undetermined.", fg="green")
+        return
+    for release, settled in outcomes:
+        line = db.session.get(Spl, release.spl_id)
+        label = f"{(line.name if line else release.spl_id)} v{release.version}"
+        if settled:
+            release = db.session.get(SplRelease, release.id) or release
+            click.secho(f"  {label} found on UVLHub as {release.doi}.", fg="green")
+        else:
+            click.secho(
+                f"  {label} is still unknown. No DOI on UVLHub holds its bytes, or UVLHub could not be asked.",
+                fg="yellow",
+            )
 
 
 @click.command("settle")
@@ -176,4 +210,4 @@ def set_owner(spl_name, email):
     click.secho(f"  {spl_name} now belongs to {email}.", fg="green")
 
 
-cli_commands = [list_spls, stuck, settle, set_owner, visibility]
+cli_commands = [list_spls, stuck, reconcile, settle, set_owner, visibility]

@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-10-10 17:59+0000\n"
+"POT-Creation-Date: 2026-10-10 19:39+0000\n"
 "PO-Revision-Date: 2026-07-30 12:00+0000\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: es\n"
@@ -18,53 +18,53 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.18.0\n"
 
-#: src/splent_io/splent_feature_spl_registry/routes.py:222
+#: src/splent_io/splent_feature_spl_registry/routes.py:270
 msgid "In progress"
 msgstr "En curso"
 
-#: src/splent_io/splent_feature_spl_registry/routes.py:223
+#: src/splent_io/splent_feature_spl_registry/routes.py:271
 msgid "Published"
 msgstr "Publicada"
 
-#: src/splent_io/splent_feature_spl_registry/routes.py:224
+#: src/splent_io/splent_feature_spl_registry/routes.py:272
 msgid "Refused"
 msgstr "Rechazada"
 
-#: src/splent_io/splent_feature_spl_registry/routes.py:225
+#: src/splent_io/splent_feature_spl_registry/routes.py:273
 msgid "Outcome unknown"
 msgstr "Resultado desconocido"
 
-#: src/splent_io/splent_feature_spl_registry/routes.py:226
+#: src/splent_io/splent_feature_spl_registry/routes.py:274
 msgid "Draft"
 msgstr "Borrador"
 
-#: src/splent_io/splent_feature_spl_registry/routes.py:227
+#: src/splent_io/splent_feature_spl_registry/routes.py:275
 msgid "Blocked"
 msgstr "Bloqueada"
 
-#: src/splent_io/splent_feature_spl_registry/routes.py:241
-#: src/splent_io/splent_feature_spl_registry/routes.py:242
+#: src/splent_io/splent_feature_spl_registry/routes.py:289
+#: src/splent_io/splent_feature_spl_registry/routes.py:290
 msgid "Not verified"
 msgstr "Sin verificar"
 
-#: src/splent_io/splent_feature_spl_registry/routes.py:243
+#: src/splent_io/splent_feature_spl_registry/routes.py:291
 msgid "Verified, identical"
 msgstr "Verificada, idéntica"
 
-#: src/splent_io/splent_feature_spl_registry/routes.py:244
+#: src/splent_io/splent_feature_spl_registry/routes.py:292
 msgid "Different from what was sent"
 msgstr "Distinta de lo enviado"
 
-#: src/splent_io/splent_feature_spl_registry/routes.py:245
+#: src/splent_io/splent_feature_spl_registry/routes.py:293
 msgid "Imported"
 msgstr "Importada"
 
-#: src/splent_io/splent_feature_spl_registry/services.py:179
+#: src/splent_io/splent_feature_spl_registry/services.py:204
 #, python-brace-format
 msgid "There is no product line called '{name}'."
 msgstr "No existe ninguna línea de producto llamada '{name}'."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:302
+#: src/splent_io/splent_feature_spl_registry/services.py:332
 #, python-brace-format
 msgid ""
 "The UVL root feature is '{root}' but the product line is '{name}'. They "
@@ -73,7 +73,7 @@ msgstr ""
 "La feature raíz del UVL es '{root}' pero la línea de producto es "
 "'{name}'. Tienen que llamarse igual."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:320
+#: src/splent_io/splent_feature_spl_registry/services.py:355
 msgid ""
 "The marketplace is publishing something else right now. Try again in a "
 "moment."
@@ -81,35 +81,57 @@ msgstr ""
 "El marketplace está publicando otra cosa ahora mismo. Vuelve a intentarlo"
 " en un momento."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:378
+#: src/splent_io/splent_feature_spl_registry/services.py:406
+#, python-brace-format
+msgid "The publication stopped unexpectedly. {reason}"
+msgstr "La publicación se detuvo de forma inesperada. {reason}"
+
+#: src/splent_io/splent_feature_spl_registry/services.py:416
+msgid ""
+"The model was accepted and UVLHub is minting its DOI. Ask for this "
+"release to see how it ends."
+msgstr ""
+"El modelo se aceptó y UVLHub está generando su DOI. Consulta esta "
+"versión para ver cómo termina."
+
+#: src/splent_io/splent_feature_spl_registry/services.py:460
+#, python-brace-format
+msgid ""
+"Release {version} of '{name}' is still being published. Wait for it to "
+"finish before sending another model."
+msgstr ""
+"La versión {version} de '{name}' todavía se está publicando. Espera a "
+"que termine antes de enviar otro modelo."
+
+#: src/splent_io/splent_feature_spl_registry/services.py:486
 msgid "Attach the .uvl model as a file part named 'file'."
 msgstr "Adjunta el modelo .uvl como una parte de fichero llamada 'file'."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:382
+#: src/splent_io/splent_feature_spl_registry/services.py:490
 msgid "Send exactly one .uvl file, not several."
 msgstr "Envía un único fichero .uvl, no varios."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:397
+#: src/splent_io/splent_feature_spl_registry/services.py:505
 #, python-brace-format
 msgid "The file is larger than the {limit} KB limit."
 msgstr "El fichero supera el límite de {limit} KB."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:406
+#: src/splent_io/splent_feature_spl_registry/services.py:514
 #, python-brace-format
 msgid "The file holds {size} bytes. A UVL model is at least {least}."
 msgstr "El fichero tiene {size} bytes. Un modelo UVL ocupa al menos {least}."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:415
+#: src/splent_io/splent_feature_spl_registry/services.py:523
 #, python-brace-format
 msgid "The model has to be UTF-8. It is not, at byte {at}."
 msgstr "El modelo tiene que estar en UTF-8. No lo está, en el byte {at}."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:425
+#: src/splent_io/splent_feature_spl_registry/services.py:533
 #, python-brace-format
 msgid "The model does not parse. {reason}"
 msgstr "El modelo no se puede analizar. {reason}"
 
-#: src/splent_io/splent_feature_spl_registry/services.py:450
+#: src/splent_io/splent_feature_spl_registry/services.py:558
 msgid ""
 "A product line name is lower case letters, digits and underscores, "
 "starting with a letter."
@@ -117,34 +139,34 @@ msgstr ""
 "El nombre de una línea de producto son letras minúsculas, dígitos y "
 "guiones bajos, empezando por una letra."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:464
+#: src/splent_io/splent_feature_spl_registry/services.py:572
 msgid "The file part has no name."
 msgstr "La parte de fichero no tiene nombre."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:467
+#: src/splent_io/splent_feature_spl_registry/services.py:575
 msgid "The file name cannot contain a path."
 msgstr "El nombre del fichero no puede contener una ruta."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:473
+#: src/splent_io/splent_feature_spl_registry/services.py:581
 #, python-brace-format
 msgid "'{raw}' is not usable as a file name."
 msgstr "'{raw}' no sirve como nombre de fichero."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:476
+#: src/splent_io/splent_feature_spl_registry/services.py:584
 msgid "The model has to be a .uvl file."
 msgstr "El modelo tiene que ser un fichero .uvl."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:484
+#: src/splent_io/splent_feature_spl_registry/services.py:592
 #, python-brace-format
 msgid "The description is longer than {limit} characters."
 msgstr "La descripción supera los {limit} caracteres."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:505
+#: src/splent_io/splent_feature_spl_registry/services.py:613
 #, python-brace-format
 msgid "'{name}' is not accepting releases. Ask an administrator."
 msgstr "'{name}' no admite publicaciones. Habla con un administrador."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:514
+#: src/splent_io/splent_feature_spl_registry/services.py:622
 #, python-brace-format
 msgid ""
 "'{name}' has no owner yet, so nobody can publish to it. Ask an "
@@ -153,17 +175,18 @@ msgstr ""
 "'{name}' todavía no tiene propietario, así que nadie puede publicar en "
 "ella. Pide a un administrador que le asigne uno."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:522
+#: src/splent_io/splent_feature_spl_registry/services.py:630
+#: src/splent_io/splent_feature_spl_registry/services.py:1280
 #, python-brace-format
 msgid "'{name}' belongs to another developer."
 msgstr "'{name}' pertenece a otro desarrollador."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:573
+#: src/splent_io/splent_feature_spl_registry/services.py:681
 #, python-brace-format
 msgid "You already own {owned} product lines, which is the limit."
 msgstr "Ya eres propietario de {owned} líneas de producto, que es el límite."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:608
+#: src/splent_io/splent_feature_spl_registry/services.py:716
 msgid ""
 "Publishing is paused on this marketplace right now. Reading the registry "
 "still works."
@@ -171,27 +194,27 @@ msgstr ""
 "La publicación está pausada en este marketplace ahora mismo. Leer el "
 "registro sigue funcionando."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:616
+#: src/splent_io/splent_feature_spl_registry/services.py:724
 msgid "This marketplace has no publishing credentials configured."
 msgstr "Este marketplace no tiene configuradas credenciales de publicación."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:644
+#: src/splent_io/splent_feature_spl_registry/services.py:752
 msgid "This marketplace has published all it can for now. Try later."
 msgstr ""
 "Este marketplace ha publicado todo lo que puede por ahora. Inténtalo más "
 "tarde."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:651
+#: src/splent_io/splent_feature_spl_registry/services.py:759
 #, python-brace-format
 msgid "You have published as many releases as you can in {hours} hours."
 msgstr "Has publicado todas las versiones que puedes en {hours} horas."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:662
+#: src/splent_io/splent_feature_spl_registry/services.py:770
 #, python-brace-format
 msgid "'{name}' has had as many releases as it can in {hours} hours."
 msgstr "'{name}' ha tenido todas las versiones que puede en {hours} horas."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:704
+#: src/splent_io/splent_feature_spl_registry/services.py:812
 msgid ""
 "This exact model is already published. Nothing was sent to UVLHub and no "
 "new DOI was minted."
@@ -199,7 +222,7 @@ msgstr ""
 "Este mismo modelo ya está publicado. No se ha enviado nada a UVLHub ni se"
 " ha generado ningún DOI nuevo."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:713
+#: src/splent_io/splent_feature_spl_registry/services.py:821
 msgid ""
 "A publication of this exact model is already under way. Wait for it to "
 "finish before sending it again."
@@ -207,20 +230,23 @@ msgstr ""
 "Ya hay en marcha una publicación de este mismo modelo. Espera a que "
 "termine antes de volver a enviarlo."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:724
+#: src/splent_io/splent_feature_spl_registry/services.py:832
 #, python-brace-format
 msgid ""
-"An earlier publication of this exact model did not report back, so it is "
-"not known whether a DOI was minted for it. Sending it again could mint a "
-"second permanent DOI for the same model. An administrator has to settle "
-"release {version} first."
+"An earlier publication of this exact model did not report back, and "
+"UVLHub holds no DOI for it yet. Sending it again could mint a second "
+"permanent DOI for the same model, so nothing was sent. The registry keeps"
+" looking for release {version} on UVLHub, and this same model sent later "
+"is answered with its DOI once it is found."
 msgstr ""
-"Una publicación anterior de este mismo modelo no llegó a responder, así "
-"que no se sabe si se le generó un DOI. Volver a enviarlo podría generar "
-"un segundo DOI permanente para el mismo modelo. Un administrador tiene "
-"que resolver antes la versión {version}."
+"Una publicación anterior de este mismo modelo no llegó a responder y "
+"UVLHub aún no tiene ningún DOI para él. Volver a enviarlo podría generar "
+"un segundo DOI permanente para el mismo modelo, así que no se ha enviado "
+"nada. El registro sigue buscando la versión {version} en UVLHub, y si "
+"vuelves a enviar este mismo modelo más adelante recibirás su DOI en "
+"cuanto aparezca."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:815
+#: src/splent_io/splent_feature_spl_registry/services.py:924
 msgid ""
 "Another release of this product line is being published right now. Try "
 "again in a moment."
@@ -228,11 +254,11 @@ msgstr ""
 "Ahora mismo se está publicando otra versión de esta línea de producto. "
 "Vuelve a intentarlo en un momento."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:878
+#: src/splent_io/splent_feature_spl_registry/services.py:987
 msgid "UVLHub published but returned no DOI."
 msgstr "UVLHub publicó pero no devolvió ningún DOI."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:932
+#: src/splent_io/splent_feature_spl_registry/services.py:1041
 #, python-brace-format
 msgid ""
 "UVLHub could not be asked which dataset {doi} belongs to, so nothing was "
@@ -243,8 +269,8 @@ msgstr ""
 "DOI {doi}, así que no se ha publicado nada. Tampoco se ha generado nada, "
 "de modo que se puede volver a enviar el mismo modelo."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:943
-#: src/splent_io/splent_feature_spl_registry/services.py:961
+#: src/splent_io/splent_feature_spl_registry/services.py:1052
+#: src/splent_io/splent_feature_spl_registry/services.py:1070
 #, python-brace-format
 msgid ""
 "'{name}' points at DOI {doi}, but UVLHub does not resolve it to a dataset"
@@ -257,32 +283,58 @@ msgstr ""
 "generaría un segundo DOI sin relación y dejaría huérfano el primero, así "
 "que un administrador tiene que arreglar antes ese puntero."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:988
+#: src/splent_io/splent_feature_spl_registry/services.py:1097
 msgid "UVLHub created no dataset for the model."
 msgstr "UVLHub no creó ningún conjunto de datos para el modelo."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:1021
+#: src/splent_io/splent_feature_spl_registry/services.py:1145
 #, python-brace-format
 msgid ""
 "The publication was sent but UVLHub did not report back, so it is not "
-"known whether a DOI was minted. Do not send it again. An administrator "
-"has to check and settle release {version} first."
+"known whether a DOI was minted. Do not send it again now. The registry "
+"looks for release {version} on UVLHub by itself, and this same model sent"
+" later is answered with its DOI once it is found, never with a second "
+"one."
 msgstr ""
 "La publicación se envió pero UVLHub no llegó a responder, así que no se "
-"sabe si se generó un DOI. No lo vuelvas a enviar. Un administrador tiene "
-"que comprobar y resolver antes la versión {version}."
+"sabe si se generó un DOI. No lo vuelvas a enviar ahora. El registro busca "
+"por sí solo la versión {version} en UVLHub, y si vuelves a enviar este "
+"mismo modelo más adelante recibirás su DOI en cuanto aparezca, sin que "
+"se genere otro."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:1070
+#: src/splent_io/splent_feature_spl_registry/services.py:1206
 #, python-brace-format
 msgid "The published file could not be read back. {reason}"
 msgstr "No se ha podido volver a leer el fichero publicado. {reason}"
 
-#: src/splent_io/splent_feature_spl_registry/services.py:1081
-#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:349
+#: src/splent_io/splent_feature_spl_registry/services.py:1217
+#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:350
 msgid "What UVLHub serves for this DOI is not what was sent."
 msgstr "Lo que UVLHub sirve para este DOI no es lo que se envió."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:1204
+#: src/splent_io/splent_feature_spl_registry/services.py:1286
+#, python-brace-format
+msgid "'{name}' has no release {version}."
+msgstr "'{name}' no tiene versión {version}."
+
+#: src/splent_io/splent_feature_spl_registry/services.py:1345
+msgid ""
+"The publication did not report back and UVLHub holds no DOI for this "
+"model yet. The registry keeps looking."
+msgstr ""
+"La publicación no llegó a responder y UVLHub aún no tiene ningún DOI "
+"para este modelo. El registro sigue buscándolo."
+
+#: src/splent_io/splent_feature_spl_registry/services.py:1359
+#, python-brace-format
+msgid ""
+"Found on UVLHub after the publication stopped listening. {doi} serves "
+"exactly the model that was sent."
+msgstr ""
+"Encontrado en UVLHub después de que la publicación dejara de esperar. "
+"{doi} sirve exactamente el modelo que se envió."
+
+#: src/splent_io/splent_feature_spl_registry/services.py:1542
 #, python-brace-format
 msgid ""
 "Release {version} already settled as '{state}'. Only a release whose "
@@ -291,11 +343,11 @@ msgstr ""
 "La versión {version} ya se resolvió como '{state}'. Solo se puede "
 "resolver a mano una versión cuyo resultado sea desconocido."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:1222
+#: src/splent_io/splent_feature_spl_registry/services.py:1560
 msgid "Settled by an administrator."
 msgstr "Resuelta por un administrador."
 
-#: src/splent_io/splent_feature_spl_registry/services.py:1242
+#: src/splent_io/splent_feature_spl_registry/services.py:1580
 msgid "Settled by an administrator. Nothing was minted."
 msgstr "Resuelta por un administrador. No se generó nada."
 
@@ -357,7 +409,7 @@ msgid "Maintained by"
 msgstr "Mantenida por"
 
 #: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:160
-#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:335
+#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:336
 msgid "The marketplace"
 msgstr "El marketplace"
 
@@ -381,12 +433,12 @@ msgstr "DOI"
 
 #: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:178
 #: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:313
-#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:336
+#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:337
 msgid "Model file"
 msgstr "Fichero del modelo"
 
 #: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:179
-#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:338
+#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:339
 msgid "Download"
 msgstr "Descargar"
 
@@ -527,17 +579,17 @@ msgid "Version"
 msgstr "Versión"
 
 #: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:311
-#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:334
+#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:335
 msgid "Date"
 msgstr "Fecha"
 
 #: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:312
-#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:335
+#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:336
 msgid "Published by"
 msgstr "Publicada por"
 
 #: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:314
-#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:344
+#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:345
 msgid "Verification"
 msgstr "Verificación"
 
@@ -549,11 +601,11 @@ msgstr "Actual"
 msgid "No DOI"
 msgstr "Sin DOI"
 
-#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:341
+#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:342
 msgid "No file"
 msgstr "Sin fichero"
 
-#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:354
+#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:355
 msgid ""
 "This publication never reported back. Whether a DOI was minted for it is "
 "not known."
@@ -561,7 +613,7 @@ msgstr ""
 "Esta publicación nunca llegó a responder. No se sabe si se le generó un "
 "DOI."
 
-#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:364
+#: src/splent_io/splent_feature_spl_registry/templates/spl_registry/detail.html:365
 msgid "This product line has no releases yet."
 msgstr "Esta línea de producto todavía no tiene versiones publicadas."
 

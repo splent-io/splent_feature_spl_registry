@@ -18,7 +18,7 @@ os.environ["SPL_REGISTRY_PUBLISHING_ENABLED"] = "true"
 
 from splent_io.splent_feature_apikeys.services import ApiTokenService
 from splent_io.splent_feature_auth.models import User
-from splent_io.splent_feature_spl_registry import uvlhub
+from splent_io.splent_feature_spl_registry import jobs, uvlhub
 from splent_io.splent_feature_spl_registry.models import Spl
 from splent_framework.db import db
 
@@ -91,7 +91,14 @@ def no_network():
     def forbidden(*_args, **_kwargs):
         raise AssertionError("A test tried to call UVLHub for real.")
 
-    for name in ("upload", "publish", "new_version", "lookup_doi", "fetch_published"):
+    for name in (
+        "upload",
+        "publish",
+        "new_version",
+        "lookup_doi",
+        "versions",
+        "fetch_published",
+    ):
         guard.setattr(uvlhub, name, forbidden)
     guard.setattr(uvlhub, "requests", _NoNetwork())
     # A key has to look present, or the write path answers 503 before reaching
@@ -102,6 +109,38 @@ def no_network():
     guard.setenv("UVLHUB_URL", "https://uvlhub.invalid")
     try:
         yield
+    finally:
+        guard.undo()
+
+
+class _BackgroundJobs:
+    """Stands in for jobs.start, and keeps what would have run in a thread.
+
+    A real thread would race the test for the database and outlive it, so
+    nothing in this suite starts one. A test that publishes in the background
+    runs the job itself, when it has looked at what the reservation answered.
+    """
+
+    def __init__(self):
+        self.pending = []
+
+    def start(self, target, *args):
+        self.pending.append((target, args))
+
+    def run_all(self):
+        while self.pending:
+            target, args = self.pending.pop(0)
+            target(*args)
+
+
+@pytest.fixture(autouse=True)
+def background_jobs():
+    """What the publications under test left to run in the background."""
+    guard = pytest.MonkeyPatch()
+    recorder = _BackgroundJobs()
+    guard.setattr(jobs, "start", recorder.start)
+    try:
+        yield recorder
     finally:
         guard.undo()
 
@@ -283,3 +322,50 @@ def uvlhub_accepts(monkeypatch):
     # comes out verified rather than mismatched.
     monkeypatch.setattr(uvlhub, "fetch_published", lambda *_a, **_kw: seen["served"])
     return seen
+
+
+@pytest.fixture(scope="function")
+def uvlhub_lineage(monkeypatch, uvlhub_accepts):
+    """UVLHub's side of a line, as the registry reads it when it goes looking.
+
+    ``mint(doi, dataset_id, content)`` adds a version to the lineage and
+    serves ``content`` under it. Downloads of anything else fall through to
+    what the relay was last handed, so a publication made in the same test
+    still verifies.
+    """
+    raw = "https://uvlhub.invalid/raw/"
+    state = {"versions": [], "served": {}, "asked": [], "looked_up": [], "read": []}
+
+    def mint(doi, dataset_id, content):
+        if isinstance(content, str):
+            content = content.encode("utf-8")
+        state["versions"].append({"dataset_id": dataset_id, "doi": doi})
+        state["served"][doi] = content
+
+    def versions(dataset_id):
+        state["asked"].append(dataset_id)
+        return {"dataset_id": dataset_id, "versions": list(state["versions"])}
+
+    def lookup_doi(doi):
+        state["looked_up"].append(doi)
+        dataset_id = next(
+            (v["dataset_id"] for v in state["versions"] if v["doi"] == doi), None
+        )
+        return {
+            "dataset_id": dataset_id,
+            "doi": doi,
+            "files": [{"name": "demo_spl.uvl", "raw_url": f"{raw}{doi}"}],
+        }
+
+    def fetch_published(url, *_args, **_kwargs):
+        if url.startswith(raw):
+            doi = url[len(raw) :]
+            state["read"].append(doi)
+            return state["served"][doi]
+        return uvlhub_accepts["served"]
+
+    monkeypatch.setattr(uvlhub, "versions", versions)
+    monkeypatch.setattr(uvlhub, "lookup_doi", lookup_doi)
+    monkeypatch.setattr(uvlhub, "fetch_published", fetch_published)
+    state["mint"] = mint
+    return state

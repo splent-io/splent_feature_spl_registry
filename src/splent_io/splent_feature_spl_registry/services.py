@@ -10,6 +10,18 @@ negotiable:
                                  └─────────────────────────────────┘
               ->  call UVLHub  ->  settle the row  ->  verify
 
+A client that sends ``Prefer: respond-async`` gets the reservation back the
+moment it is committed, with 202, and the steps after it run in the background
+(:mod:`splent_io.splent_feature_spl_registry.jobs`). Minting a DOI waits on
+Zenodo, and that can take longer than any HTTP client is willing to wait. The
+client then asks for the release until it settles.
+
+A release that never reports back is no longer left for a human to chase. The
+registry looks for it on UVLHub (:meth:`SplRegistryService.reconcile`): it
+walks the line's dataset versions, downloads each DOI it does not know yet, and
+settles the release as published only when the bytes UVLHub serves hash to the
+bytes that were sent. Nothing short of that settles anything.
+
 The reservation happens before the irreversible call, never after. Recording
 the outcome afterwards reads more naturally and is wrong: if the publish call
 times out, a process that has written nothing down cannot tell whether a DOI
@@ -35,12 +47,13 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from datetime import timedelta
 
 from flask import current_app
 from sqlalchemy.exc import IntegrityError
 from werkzeug.utils import secure_filename
 
-from splent_io.splent_feature_spl_registry import feature_model, uvlhub
+from splent_io.splent_feature_spl_registry import feature_model, jobs, uvlhub
 from splent_io.splent_feature_spl_registry.gate import GateBusy, publishing_gate
 from splent_io.splent_feature_spl_registry.i18n import translate as _
 from splent_io.splent_feature_spl_registry.models import (
@@ -50,6 +63,7 @@ from splent_io.splent_feature_spl_registry.models import (
     RELEASE_PUBLISHED,
     RELEASE_RESERVED,
     RELEASE_UNKNOWN,
+    SETTLES_FROM,
     SPL_BLOCKED,
     SPL_PUBLISHED,
     VERIFICATION_MATCH,
@@ -57,6 +71,7 @@ from splent_io.splent_feature_spl_registry.models import (
     VERIFICATION_PENDING,
     VERIFICATION_UNKNOWN,
     Spl,
+    as_utc,
     utcnow,
 )
 from splent_io.splent_feature_spl_registry.repositories import (
@@ -94,6 +109,16 @@ MAX_UVL_BYTES = uvlhub.UVL_MAX_BYTES
 MAX_DESCRIPTION_LENGTH = 2000
 # How many times to step over a version number another publisher just took.
 VERSION_RACE_RETRIES = 3
+
+# How often one undetermined release may be looked for on UVLHub, however often
+# its publisher asks how it went.
+RECONCILE_INTERVAL_SECONDS = 60
+# How many of a lineage's newest unrecorded DOIs one look downloads. Each costs
+# two calls on the shared key, and the DOI being looked for is a recent one.
+RECONCILE_MAX_CANDIDATES = 5
+# Added to the longest a publication can take before a reserved row is taken
+# for abandoned.
+STALE_MARGIN_SECONDS = 60
 
 
 class RegistryError(Exception):
@@ -267,11 +292,18 @@ class SplRegistryService(BaseService):
 
     # ── Publishing ────────────────────────────────────────────────────
 
-    def publish_release(self, name: str, files, user, description=None) -> dict:
+    def publish_release(
+        self, name: str, files, user, description=None, background: bool = False
+    ) -> dict:
         """Publish or version a product line. The one path that spends the key.
 
         ``files`` is the request's MultiDict of file parts, so the "exactly one
         file" rule is enforced here rather than trusted from the route.
+
+        With ``background`` the answer comes back as soon as the release is
+        reserved, marked ``accepted``, and the relay to UVLHub runs on its own
+        (see :mod:`splent_io.splent_feature_spl_registry.jobs`). The caller
+        then follows it with :meth:`release_status`.
 
         The order below is deliberate, and three steps of it were in the wrong
         place in an earlier draft:
@@ -305,6 +337,11 @@ class SplRegistryService(BaseService):
         # Read outside the gate: it goes to the profile feature and can be slow,
         # and nothing about it depends on the counts.
         author = self.author_for(user)
+        # Also outside it, because it may go to UVLHub. An earlier publication
+        # of this line that never reported back is looked for first, so the
+        # same model sent again is answered with the DOI it already minted
+        # rather than refused, and a new one chains onto it.
+        self._reconcile_line(name, user)
 
         try:
             with publishing_gate(self.repository.session, self._gate_timeout()):
@@ -327,7 +364,59 @@ class SplRegistryService(BaseService):
         if release is None:
             # An idempotent answer decided inside the gate.
             return spl
+        if background:
+            # Ids, not rows: the job runs with a database session of its own.
+            jobs.start(self._finish, spl.id, release.id, payload, author)
+            return self._accepted(spl, release)
         return self._forward_and_settle(spl, release, payload, author)
+
+    def _finish(self, spl_id: int, release_id: int, payload, author: dict) -> None:
+        """The relay, run in the background once the request has its answer.
+
+        Every outcome is written onto the release row, which is where its
+        publisher reads it, so the refusals raised along the way only need
+        logging here.
+        """
+        spl = self.repository.get_by_id(spl_id)
+        release = self.releases.get_by_id(release_id)
+        if spl is None or release is None or release.state != RELEASE_RESERVED:
+            return
+        try:
+            self._forward_and_settle(spl, release, payload, author)
+        except RegistryError as exc:
+            logger.info(
+                "Release %s of %s ended as %s: %s",
+                release_id,
+                spl_id,
+                exc.code,
+                exc.message,
+            )
+        except Exception as exc:  # noqa: BLE001 - the row must still say something
+            # A fault here, not an answer from UVLHub. Whether the call that
+            # mints the DOI had gone out is not known, so the row says exactly
+            # that and the registry goes looking for it.
+            self.releases.session.rollback()
+            logger.exception(
+                "Release %s of %s stopped unexpectedly.", release_id, spl_id
+            )
+            self._settle(
+                release,
+                RELEASE_UNKNOWN,
+                verification=VERIFICATION_UNKNOWN,
+                detail=_("The publication stopped unexpectedly. {reason}").format(
+                    reason=exc
+                ),
+            )
+
+    def _accepted(self, spl: Spl, release) -> dict:
+        """The answer to a publication that carries on in the background."""
+        result = self._result(spl, release)
+        result["accepted"] = True
+        result["message"] = _(
+            "The model was accepted and UVLHub is minting its DOI. Ask for "
+            "this release to see how it ends."
+        )
+        return result
 
     def _decide_and_reserve(self, name, payload, user, description, author):
         """Everything that has to happen while nobody else is publishing.
@@ -343,6 +432,7 @@ class SplRegistryService(BaseService):
             settled = self._existing_outcome(spl, payload)
             if settled is not None:
                 return settled, None
+            self._refuse_while_in_flight(spl)
 
         self._check_release_quotas(user)
 
@@ -353,6 +443,26 @@ class SplRegistryService(BaseService):
         self._check_spl_quota(spl)
 
         return spl, self._reserve(spl, payload, user, author)
+
+    def _refuse_while_in_flight(self, spl: Spl) -> None:
+        """One publication per line at a time.
+
+        Each version is minted on top of the one before it. A second model
+        sent while the first is still being minted would be versioned onto the
+        same parent, and the line would fork on UVLHub.
+        """
+        in_flight = self.releases.in_flight_for_spl(spl.id, self.stale_after_seconds())
+        if in_flight is None:
+            return
+        raise RegistryError(
+            "release_in_flight",
+            _(
+                "Release {version} of '{name}' is still being published. Wait "
+                "for it to finish before sending another model."
+            ).format(version=in_flight.version, name=spl.name),
+            409,
+            version=in_flight.version,
+        )
 
     # ── Validation, in cost order ─────────────────────────────────────
 
@@ -720,10 +830,11 @@ class SplRegistryService(BaseService):
                 "release_undetermined",
                 _(
                     "An earlier publication of this exact model did not report "
-                    "back, so it is not known whether a DOI was minted for it. "
-                    "Sending it again could mint a second permanent DOI for the "
-                    "same model. An administrator has to settle release "
-                    "{version} first."
+                    "back, and UVLHub holds no DOI for it yet. Sending it again "
+                    "could mint a second permanent DOI for the same model, so "
+                    "nothing was sent. The registry keeps looking for release "
+                    "{version} on UVLHub, and this same model sent later is "
+                    "answered with its DOI once it is found."
                 ).format(version=previous.version),
                 409,
                 version=previous.version,
@@ -988,12 +1099,27 @@ class SplRegistryService(BaseService):
         return uvlhub.publish(dataset_id)
 
     def _settle(self, release, state: str, **fields):
-        return (
-            self.releases.update(
-                release.id, state=state, completed_at=utcnow(), **fields
-            )
-            or release
+        """Write how a release ended, unless something stronger is there.
+
+        The publication and the registry looking for its DOI can both settle
+        the same row, and whichever comes second must not erase what the first
+        learned: see ``SETTLES_FROM``. Returns the row as it now stands.
+        """
+        settled = self.releases.settle(
+            release.id,
+            SETTLES_FROM[state],
+            state=state,
+            completed_at=utcnow(),
+            **fields,
         )
+        if settled is None:
+            logger.info(
+                "Release %s was already settled; '%s' was not written over it.",
+                release.id,
+                state,
+            )
+            return self.releases.get_by_id(release.id) or release
+        return settled
 
     def _undetermined(self, release, exc) -> RegistryError:
         """The case this whole ordering exists for.
@@ -1018,8 +1144,9 @@ class SplRegistryService(BaseService):
             _(
                 "The publication was sent but UVLHub did not report back, so "
                 "it is not known whether a DOI was minted. Do not send it "
-                "again. An administrator has to check and settle release "
-                "{version} first."
+                "again now. The registry looks for release {version} on "
+                "UVLHub by itself, and this same model sent later is answered "
+                "with its DOI once it is found, never with a second one."
             ).format(version=release.version),
             502,
             version=release.version,
@@ -1033,11 +1160,22 @@ class SplRegistryService(BaseService):
             dataset_id = int(dataset_id) if dataset_id else None
         except (TypeError, ValueError):
             dataset_id = spl.uvlhub_dataset_id
+        self._point_line_at(spl, release, remote_name, dataset_id)
+
+    def _point_line_at(self, spl: Spl, release, filename: str, dataset_id) -> None:
+        """Move the line's pointer onto a published release.
+
+        Unless a later version already holds it. A release found on UVLHub
+        long after it was sent may be older than the latest one, and the
+        pointer has to stay on the newest.
+        """
+        if release.version < (spl.latest_version or 0):
+            return
         self.repository.update(
             spl.id,
-            uvlhub_dataset_id=dataset_id,
+            uvlhub_dataset_id=dataset_id or spl.uvlhub_dataset_id,
             latest_doi=release.doi,
-            latest_file=remote_name,
+            latest_file=filename,
             latest_version=release.version,
             uvl_mirror=spl.uvl_mirror or DEFAULT_MIRROR,
             state=SPL_PUBLISHED,
@@ -1101,6 +1239,208 @@ class SplRegistryService(BaseService):
             "author": release.author_name,
             "idempotent": False,
         }
+
+    # ── Following a publication, and finding lost ones ────────────────
+
+    def stale_after_seconds(self) -> int:
+        """How long a reserved release can still be publishing.
+
+        Every call a publication makes is bounded: the lookup of the line's
+        dataset and the upload by the ordinary timeout, the call that mints
+        the DOI by the publish timeout. Past their sum and a margin, whoever
+        was publishing it is gone.
+        """
+        return 2 * uvlhub.timeout() + uvlhub.publish_timeout() + STALE_MARGIN_SECONDS
+
+    def is_undetermined(self, release) -> bool:
+        """Nobody knows how this release ended, and nobody is still finding out."""
+        if release.state == RELEASE_UNKNOWN:
+            return True
+        if release.state != RELEASE_RESERVED:
+            return False
+        started = as_utc(release.created_at)
+        if started is None:
+            return False
+        return utcnow() - started > timedelta(seconds=self.stale_after_seconds())
+
+    def release_status(self, name: str, version: int, user) -> dict:
+        """How one publication stands, for the developer who sent it.
+
+        An undetermined release is looked for on UVLHub first, at most once a
+        minute, so asking how it went is also what finds a DOI that was minted
+        after the publication stopped listening.
+        """
+        spl = self.repository.get_by_name(name)
+        if spl is None or self._hidden_from(spl, user):
+            raise self.unknown_spl_error(name)
+        if spl.owner_id != getattr(user, "id", None):
+            raise self._refuse_existing(
+                spl,
+                "not_owner",
+                _("'{name}' belongs to another developer.").format(name=spl.name),
+            )
+        release = self.releases.get_by_version(spl.id, version)
+        if release is None:
+            raise RegistryError(
+                "unknown_release",
+                _("'{name}' has no release {version}.").format(
+                    name=spl.name, version=version
+                ),
+                404,
+            )
+        if self.reconcile(release):
+            release = self.releases.get_by_id(release.id) or release
+            spl = self.repository.get_by_id(spl.id) or spl
+        result = self._result(spl, release)
+        result["detail"] = release.detail or ""
+        return result
+
+    def reconcile(self, release, force: bool = False) -> bool:
+        """Look on UVLHub for the DOI of a release nobody knows the outcome of.
+
+        Settles it as published when, and only when, UVLHub serves exactly
+        the bytes that were sent under a DOI no other release of the line
+        holds: the sha256 of what comes back has to be the sha256 recorded at
+        reservation. A name, a date or a version number would be a guess, and
+        a guess is how a release ends up pointing at somebody else's model.
+
+        Not finding it proves nothing either way, so the release stays as it
+        was, with one exception: a reserved row that has gone stale becomes
+        unknown, which is what it is. Nobody is publishing it any more and
+        nobody knows whether a DOI exists.
+
+        Asked at most once a minute per release unless ``force``. Returns True
+        when it settled the release as published.
+        """
+        if not self.is_undetermined(release):
+            return False
+        now = utcnow()
+        last = as_utc(release.checked_at)
+        interval = timedelta(seconds=RECONCILE_INTERVAL_SECONDS)
+        if not force and last is not None and now - last < interval:
+            return False
+        self.releases.update(release.id, checked_at=now)
+
+        spl = self.repository.get_by_id(release.spl_id)
+        if spl is None:
+            return False
+        try:
+            found = self._find_published_copy(spl, release)
+        except (uvlhub.UvlhubError, TypeError, ValueError) as exc:
+            logger.warning(
+                "Could not look for the DOI of release %s of %s: %s",
+                release.version,
+                spl.name,
+                exc,
+            )
+            found = None
+
+        if found is None:
+            if release.state == RELEASE_RESERVED:
+                self._settle(
+                    release,
+                    RELEASE_UNKNOWN,
+                    verification=VERIFICATION_UNKNOWN,
+                    detail=_(
+                        "The publication did not report back and UVLHub holds "
+                        "no DOI for this model yet. The registry keeps looking."
+                    ),
+                )
+            return False
+
+        settled = self._settle(
+            release,
+            RELEASE_PUBLISHED,
+            doi=found["doi"],
+            filename=found["file"],
+            uvlhub_dataset_id=found["dataset_id"] or release.uvlhub_dataset_id,
+            verification=VERIFICATION_MATCH,
+            detail=_(
+                "Found on UVLHub after the publication stopped listening. "
+                "{doi} serves exactly the model that was sent."
+            ).format(doi=found["doi"]),
+        )
+        if settled.state != RELEASE_PUBLISHED or settled.doi != found["doi"]:
+            return False
+        self._point_line_at(spl, settled, found["file"], found["dataset_id"])
+        logger.info(
+            "Release %s of %s found on UVLHub as %s.",
+            settled.version,
+            spl.name,
+            found["doi"],
+        )
+        return True
+
+    def reconcile_all(self, spl: Spl | None = None) -> list[tuple]:
+        """Look for every undetermined release, or every one of one line.
+
+        For an administrator, so the once a minute limit does not apply.
+        Returns ``(release, settled)`` pairs.
+        """
+        rows = self.releases.list_undetermined(
+            self.stale_after_seconds(), spl.id if spl is not None else None
+        )
+        return [(row, self.reconcile(row, force=True)) for row in rows]
+
+    def _reconcile_line(self, name: str, user) -> None:
+        """Look for every undetermined release of a line its owner publishes to."""
+        spl = self.repository.get_by_name(name)
+        if spl is None or spl.owner_id != getattr(user, "id", None):
+            return
+        for release in self.releases.list_undetermined(
+            self.stale_after_seconds(), spl.id
+        ):
+            self.reconcile(release)
+
+    def _find_published_copy(self, spl: Spl, release) -> dict | None:
+        """The DOI under which UVLHub serves exactly this release's bytes.
+
+        Looks in the lineage of the dataset the release touched, newest first,
+        and only at DOIs no release of this line already holds.
+        """
+        dataset_id = _as_int(release.uvlhub_dataset_id or spl.uvlhub_dataset_id)
+        if not dataset_id and spl.latest_doi:
+            dataset_id = _as_int(uvlhub.lookup_doi(spl.latest_doi).get("dataset_id"))
+        if not dataset_id:
+            # The upload itself never reported back, so UVLHub never said
+            # which dataset it made. There is nowhere to look.
+            return None
+
+        lineage = uvlhub.versions(dataset_id)
+        known = {row.doi for row in self.releases.list_for_spl(spl.id) if row.doi}
+        known.add(spl.latest_doi or "")
+        candidates = [
+            entry
+            for entry in reversed(lineage.get("versions") or [])
+            if isinstance(entry, dict)
+            and str(entry.get("doi") or "").strip()
+            and str(entry.get("doi")).strip() not in known
+        ]
+        for entry in candidates[:RECONCILE_MAX_CANDIDATES]:
+            doi = str(entry["doi"]).strip()
+            try:
+                described = uvlhub.lookup_doi(doi)
+                remote_name, raw_url = uvlhub.pick_remote_file(
+                    described.get("files"), release.filename
+                )
+                served = uvlhub.fetch_published(
+                    raw_url
+                    or uvlhub.raw_url_for(
+                        spl.uvl_mirror or DEFAULT_MIRROR, doi, remote_name
+                    )
+                )
+            except uvlhub.UvlhubError as exc:
+                logger.info("Could not read %s back from UVLHub: %s", doi, exc)
+                continue
+            if hashlib.sha256(served).hexdigest() == release.content_sha256:
+                return {
+                    "doi": doi,
+                    "file": remote_name,
+                    "dataset_id": _as_int(
+                        entry.get("dataset_id") or described.get("dataset_id")
+                    ),
+                }
+        return None
 
     # ── Authorship, taken server side ─────────────────────────────────
 
@@ -1249,3 +1589,11 @@ class SplRegistryService(BaseService):
         marketplace chooses to advertise.
         """
         return self.repository.update(spl.id, listed=bool(listed)) or spl
+
+
+def _as_int(value) -> int | None:
+    """A dataset id as UVLHub or the database handed it over, or None."""
+    try:
+        return int(value) if value else None
+    except (TypeError, ValueError):
+        return None

@@ -36,10 +36,10 @@ description = "Registry of software product lines, and the relay that publishes 
 archetype = "full"
 
 [tool.splent.contract.provides]
-routes     = ["/api/v1/spls", "/api/v1/spls/<name>", "/api/v1/spls/<name>/releases", "/marketplace/spls/<name>"]
+routes     = ["/api/v1/spls", "/api/v1/spls/<name>", "/api/v1/spls/<name>/releases", "/api/v1/spls/<name>/releases/<int:version>", "/marketplace/spls/<name>"]
 blueprints = ["spl_registry_bp"]
 models     = ["Spl", "SplKeyCall", "SplRelease"]
-commands   = ["list", "set-owner", "settle", "stuck", "visibility"]
+commands   = ["list", "reconcile", "set-owner", "settle", "stuck", "visibility"]
 hooks      = []
 services   = ["SplRegistryService"]
 signals    = []
@@ -48,6 +48,7 @@ docker     = []
 
 [tool.splent.contract.provides.commands_help]
 list = { usage = "", help = "Every product line in the registry, with its pointer." }
+reconcile = { usage = "[SPL_NAME]", help = "Look on UVLHub for the DOI of every release whose outcome is unknown." }
 set-owner = { usage = "SPL_NAME EMAIL", help = "Hand a product line to a developer, so they can publish releases of it." }
 settle = { usage = "SPL_NAME VERSION [OPTIONS]", help = "Record what an administrator found out about an undetermined release." }
 stuck = { usage = "[OPTIONS]", help = "Releases whose outcome nobody knows." }
@@ -56,7 +57,7 @@ visibility = { usage = "SPL_NAME VALUE", help = "Show a product line in the publ
 [tool.splent.contract.requires]
 features = ["apikeys", "auth"]
 features_optional = ["marketplace"]
-env_vars = ["SPL_REGISTRY_GATE_TIMEOUT_SECONDS", "SPL_REGISTRY_MAX_RELEASES_PER_SPL", "SPL_REGISTRY_MAX_RELEASES_PER_USER", "SPL_REGISTRY_MAX_RELEASES_TOTAL", "SPL_REGISTRY_MAX_SPLS_PER_USER", "SPL_REGISTRY_PUBLISHING_ENABLED", "SPL_REGISTRY_QUOTA_WINDOW_HOURS", "SPL_REGISTRY_UVLHUB_TIMEOUT", "SPL_REGISTRY_VERIFY_PUBLISHED", "UVLHUB_API_KEY", "UVLHUB_URL"]
+env_vars = ["SPL_REGISTRY_GATE_TIMEOUT_SECONDS", "SPL_REGISTRY_MAX_RELEASES_PER_SPL", "SPL_REGISTRY_MAX_RELEASES_PER_USER", "SPL_REGISTRY_MAX_RELEASES_TOTAL", "SPL_REGISTRY_MAX_SPLS_PER_USER", "SPL_REGISTRY_PUBLISHING_ENABLED", "SPL_REGISTRY_QUOTA_WINDOW_HOURS", "SPL_REGISTRY_UVLHUB_PUBLISH_TIMEOUT", "SPL_REGISTRY_UVLHUB_TIMEOUT", "SPL_REGISTRY_VERIFY_PUBLISHED", "UVLHUB_API_KEY", "UVLHUB_URL"]
 signals  = []
 
 [tool.splent.contract.extensible]
@@ -83,6 +84,9 @@ SPL_REGISTRY_VERIFY_PUBLISHED = "true"
 # not, because a model with its files takes a while.
 SPL_REGISTRY_GATE_TIMEOUT_SECONDS = 10
 SPL_REGISTRY_UVLHUB_TIMEOUT = 60
+# How long the calls that mint a DOI may wait on Zenodo. They run in the
+# background, so the developer is never kept waiting on them.
+SPL_REGISTRY_UVLHUB_PUBLISH_TIMEOUT = 600
 # Quotas. The window they are counted over, then the ceilings: per user, per
 # SPL, and across the instance, so one account cannot spend a shared
 # registry's budget.

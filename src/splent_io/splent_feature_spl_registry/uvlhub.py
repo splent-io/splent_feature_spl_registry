@@ -39,6 +39,10 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://www.uvlhub.io"
 DEFAULT_TIMEOUT = 60
+# The two calls that mint a DOI wait on Zenodo, and a new version is six
+# Zenodo calls in a row on UVLHub's side. They run in the background, so they
+# can afford to wait for an answer rather than give up on one that is coming.
+DEFAULT_PUBLISH_TIMEOUT = 600
 # UVLHub's own cap on a UVL payload (app/features/dataset/routes.py,
 # UVL_MAX_BYTES). Mirrored so the marketplace refuses locally exactly what the
 # other side would refuse remotely.
@@ -96,6 +100,20 @@ def timeout() -> int:
     return int(current_app.config.get("SPL_REGISTRY_UVLHUB_TIMEOUT", DEFAULT_TIMEOUT))
 
 
+def publish_timeout() -> int:
+    """How long the two calls that mint a DOI may take.
+
+    Longer than every other call on purpose. Giving up early does not stop
+    UVLHub: it carries on and mints the DOI anyway, and the release is left
+    undetermined until somebody finds it. Waiting is what avoids that.
+    """
+    return int(
+        current_app.config.get(
+            "SPL_REGISTRY_UVLHUB_PUBLISH_TIMEOUT", DEFAULT_PUBLISH_TIMEOUT
+        )
+    )
+
+
 def _headers() -> dict:
     key = api_key()
     if not key:
@@ -120,13 +138,26 @@ def _server_message(response) -> str:
     return text[:300] if text else f"HTTP {response.status_code}"
 
 
-def _check_response(response, action: str) -> dict:
+def _check_response(response, action: str, irreversible: bool = False) -> dict:
     """Return the JSON body, or raise the right kind of failure.
 
-    A non 2xx is a refusal UVLHub decided on, so it is determinate. A 2xx whose
-    body cannot be read is NOT: the work may well have been done, and only the
-    report of it was lost.
+    A 4xx is a refusal UVLHub decided on before doing anything, so it is
+    determinate. A 2xx whose body cannot be read is NOT: the work may well have
+    been done, and only the report of it was lost.
+
+    Neither is a 5xx on a call that mints a DOI. A proxy in front of UVLHub
+    answers 504 when IT stops waiting, while UVLHub carries on and mints the
+    DOI, and UVLHub itself can fail after Zenodo has already published. Calling
+    that a refusal would free the same bytes to be sent again and mint a second
+    permanent DOI, so it is reported as unavailable instead, and the release
+    stays undetermined until the DOI is found or ruled out.
     """
+    if irreversible and response.status_code >= 500:
+        raise UvlhubUnavailable(
+            f"UVLHub answered the {action} with HTTP {response.status_code}, "
+            "which does not say whether a DOI was minted: "
+            f"{_server_message(response)}"
+        )
     if response.status_code not in (200, 201):
         raise UvlhubRejected(
             f"UVLHub rejected the {action}: {_server_message(response)}",
@@ -143,21 +174,28 @@ def _check_response(response, action: str) -> dict:
     return data
 
 
-def _request(method: str, path: str, action: str, **kwargs) -> dict:
+def _request(
+    method: str,
+    path: str,
+    action: str,
+    irreversible: bool = False,
+    wait: int | None = None,
+    **kwargs,
+) -> dict:
     url = f"{base_url()}{path}"
     try:
         response = requests.request(
-            method, url, headers=_headers(), timeout=timeout(), **kwargs
+            method, url, headers=_headers(), timeout=wait or timeout(), **kwargs
         )
     except requests.RequestException as exc:
         # No answer at all. The request may still have been executed on the
         # other side, which is exactly why the caller has to have written the
         # release row down first.
         raise UvlhubUnavailable(f"Could not reach UVLHub: {exc}") from exc
-    return _check_response(response, action)
+    return _check_response(response, action, irreversible)
 
 
-# ── The four calls the relay makes ────────────────────────────────────
+# ── The calls the relay makes ─────────────────────────────────────────
 
 
 def upload(
@@ -190,7 +228,13 @@ def upload(
 
 def publish(dataset_id) -> dict:
     """POST /api/v1/datasets/<id>/publish — mints the DOI. IRREVERSIBLE."""
-    return _request("POST", f"/api/v1/datasets/{dataset_id}/publish", "publish")
+    return _request(
+        "POST",
+        f"/api/v1/datasets/{dataset_id}/publish",
+        "publish",
+        irreversible=True,
+        wait=publish_timeout(),
+    )
 
 
 def new_version(dataset_id, uvl_bytes: bytes, filename: str) -> dict:
@@ -199,6 +243,8 @@ def new_version(dataset_id, uvl_bytes: bytes, filename: str) -> dict:
         "POST",
         f"/api/v1/datasets/{dataset_id}/new-version",
         "new version",
+        irreversible=True,
+        wait=publish_timeout(),
         files={"file": (filename, uvl_bytes)},
     )
 
@@ -206,6 +252,17 @@ def new_version(dataset_id, uvl_bytes: bytes, filename: str) -> dict:
 def lookup_doi(doi: str) -> dict:
     """GET /api/v1/datasets/doi/<doi> — resolve a DOI to its dataset."""
     return _request("GET", f"/api/v1/datasets/doi/{doi}", "DOI lookup")
+
+
+def versions(dataset_id) -> dict:
+    """GET /api/v1/datasets/<id>/versions — every version of a dataset.
+
+    Takes the id of any version and answers the whole lineage, oldest first,
+    each entry with its own dataset id and DOI. It is how a publication that
+    never reported back is found afterwards: whatever UVLHub minted for it is
+    in this list.
+    """
+    return _request("GET", f"/api/v1/datasets/{dataset_id}/versions", "versions")
 
 
 # ── Reading the answer ────────────────────────────────────────────────
