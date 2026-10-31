@@ -443,7 +443,7 @@ def test_the_start_block_shows_the_command_split_for_a_phone(env):
         in page
     )
     assert (
-        'data-command="splent product:create my_app --spl demo_spl --spl-doi 10.5281/zenodo.21954373"'
+        'data-copy="splent product:create my_app --spl demo_spl --spl-doi 10.5281/zenodo.21954373"'
         in page
     )
     assert "Choose its features in the configurator" in page

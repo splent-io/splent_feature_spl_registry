@@ -870,7 +870,7 @@ def test_the_page_offers_the_command_that_starts_a_product(test_client, make_spl
     page = test_client.get(f"{PAGE_URL}/demo_spl").get_data(as_text=True)
 
     assert (
-        'data-command="splent product:create my_app --spl demo_spl --spl-doi 10.5281/zenodo.1"'
+        'data-copy="splent product:create my_app --spl demo_spl --spl-doi 10.5281/zenodo.1"'
         in page
     )
 

@@ -145,7 +145,7 @@
                     <span class="store-terminal__prompt" aria-hidden="true">$</span>
                     <code id="splreg-start-cmd">{{ ui.command(start_command) }}</code>
                     <button class="store-copy" type="button" id="splreg-copy"
-                            data-command="{{ start_command }}" data-copied="{{ _('Copied') }}">{{ ui.icon("copy") }}<span>{{ _("Copy") }}</span></button>
+                            data-copy="{{ start_command }}" data-copied-label="{{ _('Copied') }}">{{ ui.icon("copy") }}<span data-copy-label>{{ _("Copy") }}</span></button>
                 </div>
                 <p class="store-install__hint">{{ _("Run it in your SPLENT workspace with no product selected, and change %(name)s to the name of your product.", name="my_app") }}</p>
                 {% if configure_url %}
@@ -371,20 +371,4 @@
 
 </div>
 
-{% if start_command %}
-<script>
-    (function () {
-        var button = document.getElementById("splreg-copy");
-        if (!button || !navigator.clipboard) { return; }
-        button.addEventListener("click", function () {
-            navigator.clipboard.writeText(button.dataset.command).then(function () {
-                var label = button.querySelector("span");
-                var original = label.textContent;
-                label.textContent = button.dataset.copied;
-                setTimeout(function () { label.textContent = original; }, 2000);
-            });
-        });
-    })();
-</script>
-{% endif %}
 {% endblock %}
