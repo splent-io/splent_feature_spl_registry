@@ -594,7 +594,7 @@ def test_the_kill_switch_leaves_every_read_path_up(test_client, make_spl):
 def test_a_marketplace_with_no_key_says_so_rather_than_failing_oddly(
     test_client, owner_token, valid_uvl, monkeypatch
 ):
-    monkeypatch.delenv("UVLHUB_API_KEY", raising=False)
+    monkeypatch.setitem(test_client.application.config, "UVLHUB_API_KEY", "")
 
     response = post_release(test_client, owner_token, valid_uvl)
 

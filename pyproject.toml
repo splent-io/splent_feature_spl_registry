@@ -65,9 +65,7 @@ routes    = true
 [tool.splent.config]
 UVLHUB_URL = "https://www.uvlhub.io"
 # The instance's publishing credential, so the default is empty. The real
-# value belongs in the deployment's .env, which is not committed. The code
-# reads it from the environment at call time and never copies it into
-# app.config, so config dumps and debug pages cannot leak it.
+# value belongs in the deployment's .env, which is not committed.
 UVLHUB_API_KEY = ""
 # Publishing is off until a deployment turns it on, so an instance brought
 # up to look around cannot push to a public registry by accident.
@@ -91,6 +89,7 @@ SPL_REGISTRY_MAX_RELEASES_TOTAL = 100
 SPL_REGISTRY_MAX_SPLS_PER_USER = 5
 
 [tool.splent.config_schema]
+UVLHUB_API_KEY = { type = "secret", help = "The marketplace's one UVLHub key, which every publication spends. Masked wherever a value is shown." }
 UVLHUB_URL = { type = "url", pattern = "https?://.+", bind = "deploy", help = "The UVLHub instance the marketplace relays publications to." }
 SPL_REGISTRY_PUBLISHING_ENABLED = { type = "bool", bind = "deploy", help = "Whether publishing is armed. Off, every read still works and publishing answers 503." }
 SPL_REGISTRY_VERIFY_PUBLISHED = { type = "bool", bind = "derivation", help = "Whether a release is downloaded back from UVLHub after publishing and compared with what was sent." }

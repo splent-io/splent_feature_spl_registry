@@ -1,7 +1,7 @@
 """The marketplace's client for UVLHub.
 
 This module is the ONLY place in the workspace that reads UVLHUB_API_KEY on the
-server side. Developers never hold a UVLHub key and never learn UVLHub is
+server side, from app.config, where the framework resolves it as a secret. Developers never hold a UVLHub key and never learn UVLHub is
 involved: they authenticate to the marketplace with a splent token, and the
 marketplace relays with its own single key.
 
@@ -30,7 +30,6 @@ here.
 from __future__ import annotations
 
 import logging
-import os
 
 import requests
 from flask import current_app
@@ -80,14 +79,12 @@ def base_url() -> str:
 
 
 def api_key() -> str:
-    """The marketplace's UVLHub key.
+    """The marketplace's UVLHub key, as the framework resolved it.
 
-    Read from the environment at call time and deliberately NOT copied into
-    app.config: the config mapping is dumped by `splent product:config`, by the
-    settings screens and by Flask's own debug pages, and a permanent publishing
-    credential has no business being in any of them.
+    Declared ``type = "secret"``, so every listing of the configuration
+    masks it and no committed file may hold it.
     """
-    return (os.getenv("UVLHUB_API_KEY") or "").strip()
+    return str(current_app.config.get("UVLHUB_API_KEY") or "").strip()
 
 
 def is_configured() -> bool:

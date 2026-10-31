@@ -19,6 +19,10 @@ os.environ["SPL_REGISTRY_PUBLISHING_ENABLED"] = "true"
 # production even in a message. Set before the app is built too: the
 # framework resolves UVLHUB_URL into app.config, where the relay reads it.
 os.environ["UVLHUB_URL"] = "https://uvlhub.invalid"
+# A key has to look present, or the write path answers 503 before reaching
+# anything worth testing. Never the real one: forced over whatever the
+# workspace .env loaded, before the framework resolves it into app.config.
+os.environ["UVLHUB_API_KEY"] = "test-key-not-a-real-one"
 
 from splent_io.splent_feature_apikeys.services import ApiTokenService
 from splent_io.splent_feature_auth.models import User
@@ -105,9 +109,6 @@ def no_network():
     ):
         guard.setattr(uvlhub, name, forbidden)
     guard.setattr(uvlhub, "requests", _NoNetwork())
-    # A key has to look present, or the write path answers 503 before reaching
-    # anything worth testing. Never the real one.
-    guard.setenv("UVLHUB_API_KEY", "test-key-not-a-real-one")
     try:
         yield
     finally:

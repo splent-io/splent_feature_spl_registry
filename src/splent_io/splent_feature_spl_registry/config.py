@@ -8,11 +8,10 @@ then the environment. Every value has a working default, so the feature
 runs with no .env entry, and publishing stays off until a deployment arms
 it (SPL_REGISTRY_PUBLISHING_ENABLED).
 
-UVLHUB_API_KEY is deliberately ABSENT from the schema. app.config is dumped
-by `splent product:config`, by the settings screens and by Flask's own debug
-pages, and a permanent publishing credential belongs in none of them. The key
-is read from the environment at call time, in exactly one place:
-``uvlhub.api_key()``.
+UVLHUB_API_KEY is declared ``type = "secret"``: the framework keeps it out
+of every listing of values (product:config, product:validate, the boot's
+messages), and product:validate refuses it in a committed pyproject. The
+relay reads it in exactly one place, ``uvlhub.api_key()``.
 """
 
 

@@ -290,7 +290,9 @@ def test_the_kill_switch_leaves_reading_alone(service):
 
 
 def test_a_marketplace_with_no_key_cannot_publish(service, monkeypatch):
-    monkeypatch.delenv("UVLHUB_API_KEY", raising=False)
+    from flask import current_app
+
+    monkeypatch.setitem(current_app.config, "UVLHUB_API_KEY", "")
 
     with pytest.raises(RegistryError) as caught:
         service.publish_release("demo_spl", upload(), user())
