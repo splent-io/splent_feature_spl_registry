@@ -15,6 +15,10 @@ from flask import has_app_context
 # does), and the suite must not inherit that. The tests that prove the switch
 # closes the path turn it off themselves.
 os.environ["SPL_REGISTRY_PUBLISHING_ENABLED"] = "true"
+# And never the real instance either, so a URL built from config cannot name
+# production even in a message. Set before the app is built too: the
+# framework resolves UVLHUB_URL into app.config, where the relay reads it.
+os.environ["UVLHUB_URL"] = "https://uvlhub.invalid"
 
 from splent_io.splent_feature_apikeys.services import ApiTokenService
 from splent_io.splent_feature_auth.models import User
@@ -104,9 +108,6 @@ def no_network():
     # A key has to look present, or the write path answers 503 before reaching
     # anything worth testing. Never the real one.
     guard.setenv("UVLHUB_API_KEY", "test-key-not-a-real-one")
-    # And never the real instance either, so a URL built from config cannot
-    # name production even in a message.
-    guard.setenv("UVLHUB_URL", "https://uvlhub.invalid")
     try:
         yield
     finally:

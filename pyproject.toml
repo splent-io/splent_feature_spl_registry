@@ -11,6 +11,7 @@ license = "LGPL-3.0-or-later"
 license-files = ["COPYING", "COPYING.LESSER"]
 
 dependencies = [
+    "splent_framework>=1.30.0",
     "requests>=2.31",
 ]
 
@@ -70,9 +71,9 @@ UVLHUB_URL = "https://www.uvlhub.io"
 UVLHUB_API_KEY = ""
 # Publishing is off until a deployment turns it on, so an instance brought
 # up to look around cannot push to a public registry by accident.
-SPL_REGISTRY_PUBLISHING_ENABLED = "false"
+SPL_REGISTRY_PUBLISHING_ENABLED = false
 # Whether a release is read back after publishing to confirm it landed.
-SPL_REGISTRY_VERIFY_PUBLISHED = "true"
+SPL_REGISTRY_VERIFY_PUBLISHED = true
 # Timeouts, in seconds: the gate check is meant to be quick, the upload is
 # not, because a model with its files takes a while.
 SPL_REGISTRY_GATE_TIMEOUT_SECONDS = 10
@@ -88,3 +89,16 @@ SPL_REGISTRY_MAX_RELEASES_PER_USER = 10
 SPL_REGISTRY_MAX_RELEASES_PER_SPL = 5
 SPL_REGISTRY_MAX_RELEASES_TOTAL = 100
 SPL_REGISTRY_MAX_SPLS_PER_USER = 5
+
+[tool.splent.config_schema]
+UVLHUB_URL = { type = "url", pattern = "https?://.+", bind = "deploy", help = "The UVLHub instance the marketplace relays publications to." }
+SPL_REGISTRY_PUBLISHING_ENABLED = { type = "bool", bind = "deploy", help = "Whether publishing is armed. Off, every read still works and publishing answers 503." }
+SPL_REGISTRY_VERIFY_PUBLISHED = { type = "bool", bind = "derivation", help = "Whether a release is downloaded back from UVLHub after publishing and compared with what was sent." }
+SPL_REGISTRY_GATE_TIMEOUT_SECONDS = { type = "int", min = 1, bind = "deploy", help = "Seconds a publication waits for the gate that serialises the quota window." }
+SPL_REGISTRY_UVLHUB_TIMEOUT = { type = "int", min = 1, bind = "deploy", help = "Seconds to wait on any single UVLHub call." }
+SPL_REGISTRY_UVLHUB_PUBLISH_TIMEOUT = { type = "int", min = 1, bind = "deploy", help = "Seconds to wait on the two UVLHub calls that mint a DOI." }
+SPL_REGISTRY_QUOTA_WINDOW_HOURS = { type = "int", min = 1, bind = "deploy", help = "Hours of the rolling window every quota is counted over." }
+SPL_REGISTRY_MAX_RELEASES_PER_USER = { type = "int", min = 0, bind = "deploy", help = "Releases one developer may publish in the window." }
+SPL_REGISTRY_MAX_RELEASES_PER_SPL = { type = "int", min = 0, bind = "deploy", help = "Releases one product line may receive in the window." }
+SPL_REGISTRY_MAX_RELEASES_TOTAL = { type = "int", min = 0, bind = "deploy", help = "Releases the whole marketplace may publish in the window, the ceiling on its one UVLHub key." }
+SPL_REGISTRY_MAX_SPLS_PER_USER = { type = "int", min = 0, bind = "deploy", help = "Product lines one developer may own." }

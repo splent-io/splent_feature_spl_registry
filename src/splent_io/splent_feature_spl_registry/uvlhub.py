@@ -75,9 +75,7 @@ class UvlhubUnavailable(UvlhubError):
 
 def base_url() -> str:
     """The UVLHub instance this marketplace publishes to."""
-    configured = (
-        current_app.config.get("UVLHUB_URL") or os.getenv("UVLHUB_URL") or ""
-    ).strip()
+    configured = (current_app.config.get("UVLHUB_URL") or "").strip()
     return (configured or DEFAULT_BASE_URL).rstrip("/")
 
 

@@ -1135,6 +1135,32 @@ def _verifications(service):
 # ── The arming switch ────────────────────────────────────────────────
 
 
+def _resolved():
+    """This feature's settings as the framework resolves them at boot, from
+    the defaults and the environment."""
+    import tomllib
+    from pathlib import Path
+
+    from flask import Flask
+    from splent_framework.params import runtime
+    from splent_framework.params.schema import read_pyproject
+
+    from splent_io.splent_feature_spl_registry.config import inject_config
+
+    root = Path(__file__).resolve().parents[5]
+    declared = read_pyproject(
+        "splent_feature_spl_registry",
+        tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8")),
+    )
+    app = Flask(__name__)
+    registry = runtime.ParamRegistry()
+    registry.add(declared)
+    app.extensions[runtime.PARAMS_KEY] = registry
+    inject_config(app)
+    runtime.resolve_feature(app, "splent_io.splent_feature_spl_registry")
+    return app.config
+
+
 def test_publishing_is_off_unless_something_arms_it(monkeypatch):
     """The relay defaults to disarmed, and that is the whole point.
 
@@ -1146,34 +1172,35 @@ def test_publishing_is_off_unless_something_arms_it(monkeypatch):
     is anyone who can reach the dev app minting permanent DOIs on the owner's
     account.
     """
-    from splent_io.splent_feature_spl_registry.config import inject_config
-
     monkeypatch.delenv("SPL_REGISTRY_PUBLISHING_ENABLED", raising=False)
-    app = SimpleNamespace(config={})
 
-    inject_config(app)
-
-    assert app.config["SPL_REGISTRY_PUBLISHING_ENABLED"] is False
+    assert _resolved()["SPL_REGISTRY_PUBLISHING_ENABLED"] is False
 
 
 @pytest.mark.parametrize("value", ["true", "1", "yes", "on"])
 def test_the_switch_arms_the_relay_when_it_is_set(monkeypatch, value):
-    from splent_io.splent_feature_spl_registry.config import inject_config
-
     monkeypatch.setenv("SPL_REGISTRY_PUBLISHING_ENABLED", value)
-    app = SimpleNamespace(config={})
 
-    inject_config(app)
+    assert _resolved()["SPL_REGISTRY_PUBLISHING_ENABLED"] is True
 
-    assert app.config["SPL_REGISTRY_PUBLISHING_ENABLED"] is True
+
+def test_a_switch_set_to_a_word_it_does_not_know_stops_the_start(monkeypatch):
+    """Before, anything but a yes left the relay off without a word; now
+    the start says which key holds what."""
+    from splent_framework.params.schema import ParamError
+
+    monkeypatch.setenv("SPL_REGISTRY_PUBLISHING_ENABLED", "armed")
+
+    with pytest.raises(ParamError, match="SPL_REGISTRY_PUBLISHING_ENABLED"):
+        _resolved()
 
 
 def test_the_switch_is_declared_in_the_feature_contract():
     """A kill switch nothing can see is a kill switch nobody uses.
 
-    config.py reads it through a _flag() helper, which `splent
-    feature:contract` cannot infer, so `splent feature:env` would never put it
-    in a generated .env and nobody reading the contract would know it exists.
+    The framework reads it for the schema, which `splent feature:contract`
+    does not scan, so `splent feature:env` would never put it in a generated
+    .env and nobody reading the contract would know it exists.
     """
     import tomllib
     from pathlib import Path
