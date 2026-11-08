@@ -325,7 +325,10 @@ def uvlhub_accepts(monkeypatch):
     monkeypatch.setattr(
         uvlhub,
         "versions",
-        lambda dataset_id: {"dataset_id": dataset_id, "latest": {"dataset_id": dataset_id}},
+        lambda dataset_id: {
+            "dataset_id": dataset_id,
+            "latest": {"dataset_id": dataset_id},
+        },
     )
     # Verification downloads whatever was last sent, so a normal publication
     # comes out verified rather than mismatched.
