@@ -27,21 +27,23 @@ exclude = ["*.tests", "*.tests.*"]
 cli_version = "1.14.0"
 
 [tool.splent.contract]
-description = "Registry of software product lines, and the relay that publishes their UVL models to UVLHub"
+description = "Registry of software product lines and listed feature repositories, and the relay that publishes UVL models to UVLHub"
 archetype = "full"
 
 [tool.splent.contract.provides]
-routes     = ["/api/v1/spls", "/api/v1/spls/<name>", "/api/v1/spls/<name>/releases", "/api/v1/spls/<name>/releases/<int:version>", "/marketplace/spls/<name>"]
+routes     = ["/api/v1/features", "/api/v1/spls", "/api/v1/spls/<name>", "/api/v1/spls/<name>/releases", "/api/v1/spls/<name>/releases/<int:version>", "/marketplace/spls/<name>"]
 blueprints = ["spl_registry_bp"]
-models     = ["Spl", "SplKeyCall", "SplRelease"]
-commands   = ["list", "reconcile", "set-owner", "settle", "stuck", "visibility"]
+models     = ["FeatureListing", "Spl", "SplKeyCall", "SplRelease"]
+commands   = ["feature-visibility", "features", "list", "reconcile", "set-owner", "settle", "stuck", "visibility"]
 hooks      = []
-services   = ["SplRegistryService"]
+services   = ["FeatureListingService", "SplRegistryService"]
 signals    = []
 translations = ["es"]
 docker     = []
 
 [tool.splent.contract.provides.commands_help]
+feature-visibility = { usage = "REPOSITORY VALUE", help = "Put a listed feature back in the index, or take it out." }
+features = { usage = "", help = "Every feature repository developers listed, withdrawn ones too." }
 list = { usage = "", help = "Every product line in the registry, with its pointer." }
 reconcile = { usage = "[SPL_NAME]", help = "Look on UVLHub for the DOI of every release whose outcome is unknown." }
 set-owner = { usage = "SPL_NAME EMAIL", help = "Hand a product line to a developer, so they can publish releases of it." }
@@ -52,13 +54,13 @@ visibility = { usage = "SPL_NAME VALUE", help = "Show a product line in the publ
 [tool.splent.contract.requires]
 features = ["apikeys", "auth"]
 features_optional = ["marketplace"]
-env_vars = ["SPL_REGISTRY_GATE_TIMEOUT_SECONDS", "SPL_REGISTRY_MAX_RELEASES_PER_SPL", "SPL_REGISTRY_MAX_RELEASES_PER_USER", "SPL_REGISTRY_MAX_RELEASES_TOTAL", "SPL_REGISTRY_MAX_SPLS_PER_USER", "SPL_REGISTRY_PUBLISHING_ENABLED", "SPL_REGISTRY_QUOTA_WINDOW_HOURS", "SPL_REGISTRY_UVLHUB_PUBLISH_TIMEOUT", "SPL_REGISTRY_UVLHUB_TIMEOUT", "SPL_REGISTRY_VERIFY_PUBLISHED", "UVLHUB_API_KEY", "UVLHUB_URL"]
+env_vars = ["SPL_REGISTRY_GATE_TIMEOUT_SECONDS", "SPL_REGISTRY_MAX_FEATURES_PER_USER", "SPL_REGISTRY_MAX_RELEASES_PER_SPL", "SPL_REGISTRY_MAX_RELEASES_PER_USER", "SPL_REGISTRY_MAX_RELEASES_TOTAL", "SPL_REGISTRY_MAX_SPLS_PER_USER", "SPL_REGISTRY_PUBLISHING_ENABLED", "SPL_REGISTRY_QUOTA_WINDOW_HOURS", "SPL_REGISTRY_UVLHUB_PUBLISH_TIMEOUT", "SPL_REGISTRY_UVLHUB_TIMEOUT", "SPL_REGISTRY_VERIFY_PUBLISHED", "UVLHUB_API_KEY", "UVLHUB_URL"]
 signals  = []
 
 [tool.splent.contract.extensible]
-services  = ["SplRegistryService"]
+services  = ["FeatureListingService", "SplRegistryService"]
 templates = ["spl_registry/detail.html", "spl_registry/not_found.html"]
-models    = ["Spl", "SplKeyCall", "SplRelease"]
+models    = ["FeatureListing", "Spl", "SplKeyCall", "SplRelease"]
 hooks     = []
 routes    = true
 
@@ -87,6 +89,7 @@ SPL_REGISTRY_MAX_RELEASES_PER_USER = 10
 SPL_REGISTRY_MAX_RELEASES_PER_SPL = 5
 SPL_REGISTRY_MAX_RELEASES_TOTAL = 100
 SPL_REGISTRY_MAX_SPLS_PER_USER = 5
+SPL_REGISTRY_MAX_FEATURES_PER_USER = 50
 
 [tool.splent.config_schema]
 UVLHUB_API_KEY = { type = "secret", help = "The marketplace's one UVLHub key, which every publication spends. Masked wherever a value is shown." }
@@ -101,3 +104,4 @@ SPL_REGISTRY_MAX_RELEASES_PER_USER = { type = "int", min = 0, bind = "deploy", h
 SPL_REGISTRY_MAX_RELEASES_PER_SPL = { type = "int", min = 0, bind = "deploy", help = "Releases one product line may receive in the window." }
 SPL_REGISTRY_MAX_RELEASES_TOTAL = { type = "int", min = 0, bind = "deploy", help = "Releases the whole marketplace may publish in the window, the ceiling on its one UVLHub key." }
 SPL_REGISTRY_MAX_SPLS_PER_USER = { type = "int", min = 0, bind = "deploy", help = "Product lines one developer may own." }
+SPL_REGISTRY_MAX_FEATURES_PER_USER = { type = "int", min = 0, bind = "deploy", help = "Feature repositories one developer may list." }

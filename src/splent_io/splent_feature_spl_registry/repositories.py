@@ -30,6 +30,7 @@ from splent_io.splent_feature_spl_registry.models import (
     RELEASE_PUBLISHED,
     RELEASE_RESERVED,
     RELEASE_UNKNOWN,
+    FeatureListing,
     Spl,
     SplKeyCall,
     SplRelease,
@@ -271,3 +272,44 @@ class SplKeyCallRepository(BaseRepository):
             .where(SplKeyCall.created_at >= window_start(hours), *conditions)
         )
         return self.session.scalar(statement) or 0
+
+
+class FeatureListingRepository(BaseRepository):
+    def __init__(self):
+        super().__init__(FeatureListing)
+
+    def get_by_repository(self, repository: str) -> FeatureListing | None:
+        return self.session.scalars(
+            select(FeatureListing)
+            .where(FeatureListing.repository == repository)
+            .limit(1)
+        ).first()
+
+    def list_listed(self) -> list[FeatureListing]:
+        """What the index builder reads. Withdrawn rows are left out."""
+        return list(
+            self.session.scalars(
+                select(FeatureListing)
+                .where(FeatureListing.listed.is_(True))
+                .order_by(FeatureListing.repository.asc())
+            ).all()
+        )
+
+    def list_all(self) -> list[FeatureListing]:
+        """Every row, withdrawn ones too. For administrators only."""
+        return list(
+            self.session.scalars(
+                select(FeatureListing).order_by(FeatureListing.repository.asc())
+            ).all()
+        )
+
+    def count_for_user(self, user_id: int) -> int:
+        """How many listings a developer made. Enforces the per user cap."""
+        return (
+            self.session.scalar(
+                select(func.count())
+                .select_from(FeatureListing)
+                .where(FeatureListing.listed_by_id == user_id)
+            )
+            or 0
+        )

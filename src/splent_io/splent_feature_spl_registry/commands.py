@@ -9,12 +9,15 @@ product's Flask app context::
     splent feature:spl_registry settle <spl> <version> [--doi ...]
     splent feature:spl_registry set-owner <spl> <email>
     splent feature:spl_registry visibility <spl> public|withdrawn
+    splent feature:spl_registry features
+    splent feature:spl_registry feature-visibility <repository> public|withdrawn
 """
 
 from __future__ import annotations
 
 import click
 
+from splent_io.splent_feature_spl_registry.listings import FeatureListingService
 from splent_io.splent_feature_spl_registry.models import (
     RELEASE_UNKNOWN,
     Spl,
@@ -210,4 +213,49 @@ def set_owner(spl_name, email):
     click.secho(f"  {spl_name} now belongs to {email}.", fg="green")
 
 
-cli_commands = [list_spls, stuck, reconcile, settle, set_owner, visibility]
+@click.command("features")
+def list_features():
+    """Every feature repository developers listed, withdrawn ones too."""
+    listings = FeatureListingService().list_all()
+    if not listings:
+        click.secho("  No feature has been listed yet.", fg="yellow")
+        return
+    for listing in listings:
+        state = "listed" if listing.listed else "withdrawn"
+        who = getattr(listing.listed_by, "email", None) or "-"
+        click.echo(f"  {listing.repository:<60} {state:<10} by={who}")
+
+
+@click.command("feature-visibility")
+@click.argument("repository")
+@click.argument("value", type=click.Choice(["public", "withdrawn"]))
+def feature_visibility(repository, value):
+    """Put a listed feature back in the index, or take it out.
+
+    A withdrawn listing stays in the table, so listing it again is refused
+    instead of bringing it back. Features in the curated registry.toml are
+    not affected; those are taken out by editing that file.
+    """
+    service = FeatureListingService()
+    listing = service.get(repository)
+    if listing is None:
+        click.secho(f"  {repository} is not listed.", fg="red")
+        raise SystemExit(1)
+    service.set_listed(listing, value == "public")
+    click.secho(
+        f"  {listing.repository} is now {'in' if value == 'public' else 'out of'} "
+        "the index.",
+        fg="green",
+    )
+
+
+cli_commands = [
+    list_spls,
+    stuck,
+    reconcile,
+    settle,
+    set_owner,
+    visibility,
+    list_features,
+    feature_visibility,
+]

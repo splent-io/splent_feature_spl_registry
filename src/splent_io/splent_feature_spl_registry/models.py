@@ -388,6 +388,47 @@ class SplKeyCall(db.Model):
         return f"SplKeyCall<spl={self.spl_id} release={self.release_id}>"
 
 
+class FeatureListing(db.Model):
+    """One feature repository a developer asked the marketplace to list.
+
+    The index builder reads every listed row alongside the orgs and repos of
+    its curated registry.toml, and builds each entry from the repository's
+    own contract at its latest released tag. So this table holds where to
+    look and nothing else: no description, no version, nothing a listing
+    could get wrong about the feature.
+
+    Listing is not ownership. A second developer listing the same repository
+    is told it is already listed, and the row keeps whoever listed it first,
+    which is what the per developer ceiling counts.
+    """
+
+    __tablename__ = "feature_listing"
+
+    id = db.Column(db.Integer, primary_key=True)
+
+    # ``host/org/splent_feature_name``, lower case. Always with its host, so
+    # the index never has to guess which forge a bare ``org/name`` meant.
+    repository = db.Column(db.String(255), nullable=False, unique=True, index=True)
+
+    listed_by_id = db.Column(
+        db.Integer, db.ForeignKey("user.id"), nullable=True, index=True
+    )
+
+    # An administrator can withdraw a listing. The row stays, so listing the
+    # repository again is refused instead of quietly bringing it back.
+    listed = db.Column(db.Boolean, nullable=False, default=True)
+
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    listed_by = db.relationship("User", foreign_keys=[listed_by_id])
+
+    def to_dict(self) -> dict:
+        return {"repository": self.repository, "listed_at": _iso(self.created_at)}
+
+    def __repr__(self):
+        return f"FeatureListing<{self.repository}>"
+
+
 def _iso(value):
     value = as_utc(value)
     return value.isoformat() if value is not None else None

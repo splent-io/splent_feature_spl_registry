@@ -635,3 +635,27 @@ msgstr "Ver todas las líneas de producto"
 msgid "Back to the home page"
 msgstr "Volver a la página de inicio"
 
+
+#: src/splent_io/splent_feature_spl_registry/listings.py:84
+msgid ""
+"Send the repository as host/org/name, for example "
+"git.splent.io/acme/splent_feature_notes. The name has to start with "
+"splent_feature_."
+msgstr ""
+"Envía el repositorio como host/org/nombre, por ejemplo "
+"git.splent.io/acme/splent_feature_notes. El nombre tiene que empezar por "
+"splent_feature_."
+
+#: src/splent_io/splent_feature_spl_registry/listings.py:106
+msgid "The marketplace is busy right now. Try again in a moment."
+msgstr "El marketplace está ocupado ahora mismo. Inténtalo de nuevo en un momento."
+
+#: src/splent_io/splent_feature_spl_registry/listings.py:127
+#, python-brace-format
+msgid "An administrator took {repository} out of this marketplace."
+msgstr "Un administrador retiró {repository} de este marketplace."
+
+#: src/splent_io/splent_feature_spl_registry/listings.py:139
+#, python-brace-format
+msgid "You have listed {listed} features, which is the limit."
+msgstr "Has listado {listed} features, que es el límite."

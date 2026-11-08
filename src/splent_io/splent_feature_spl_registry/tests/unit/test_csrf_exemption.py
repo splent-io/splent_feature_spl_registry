@@ -19,10 +19,10 @@ class _RecordingCsrf:
         return view
 
 
-def test_the_publishing_endpoint_is_exempt():
+def test_the_token_endpoints_are_exempt():
     csrf = _RecordingCsrf()
     _exempt_token_api_from_csrf(SimpleNamespace(extensions={"splent_csrf": csrf}))
-    assert csrf.exempted == ["api_create_release"]
+    assert csrf.exempted == ["api_create_release", "api_list_feature"]
 
 
 def test_nothing_happens_when_csrf_is_off():

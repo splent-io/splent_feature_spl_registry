@@ -80,6 +80,8 @@ top of the one before, so a second model sent meanwhile is refused with `409`.
 | GET    | `/api/v1/spls/<name>`           | public             |
 | POST   | `/api/v1/spls/<name>/releases`  | Bearer, `write_spl` |
 | GET    | `/api/v1/spls/<name>/releases/<version>` | Bearer, `write_spl`, the line's owner |
+| GET    | `/api/v1/features`              | public             |
+| POST   | `/api/v1/features`              | Bearer, `write_spl` |
 | GET    | `/marketplace/spls/<name>`      | public page        |
 
 ```bash
@@ -93,6 +95,35 @@ curl https://<marketplace>/api/v1/spls/my_line/releases/3 \
      -H "Authorization: Bearer splent_..."
 # {"state": "published", "doi": "10.5281/zenodo...", ...}
 ```
+
+## Listing a feature
+
+A developer lists a feature repository with the same token that publishes
+product lines. `splent feature:release` does it on its own when the developer
+is logged in with `splent login`, so nobody opens a pull request to get a
+feature into the index.
+
+```bash
+curl -X POST https://<marketplace>/api/v1/features \
+     -H "Authorization: Bearer splent_..." \
+     -H "Content-Type: application/json" \
+     -d '{"repository": "git.example.org/acme/splent_feature_notes"}'
+# 201 the first time, 200 after that
+
+curl https://<marketplace>/api/v1/features
+# {"total": 1, "repositories": [{"repository": "git.example.org/acme/splent_feature_notes", ...}]}
+```
+
+The marketplace stores the reference and nothing else. It fetches nothing from
+the repository, so the endpoint never makes a request to a host a caller chose.
+`splent marketplace:index` reads the listed repositories next to the curated
+`registry.toml` and reads each contract from its forge, reporting the ones it
+cannot read instead of indexing them.
+
+Listing is not ownership. Whoever pushes the tags owns the feature, and listing
+a repository that is already listed answers `200` whoever listed it. An
+administrator takes one out with `feature-visibility <repository> withdrawn`,
+and listing it again then answers `403`.
 
 ## Configuration
 
@@ -112,6 +143,7 @@ Every variable has a working default; the feature runs with no `.env` entry.
 | `SPL_REGISTRY_MAX_RELEASES_PER_SPL`  | `5`                      | per product line, per window |
 | `SPL_REGISTRY_MAX_RELEASES_TOTAL`    | `100`                    | the ceiling that bounds the single key |
 | `SPL_REGISTRY_MAX_SPLS_PER_USER`     | `5`                      | product lines one developer may own |
+| `SPL_REGISTRY_MAX_FEATURES_PER_USER` | `50`                     | feature repositories one developer may list |
 
 `UVLHUB_API_KEY` is deliberately never copied into `app.config`: that mapping
 is dumped by `splent product:config`, by the settings screens and by Flask's
@@ -163,6 +195,8 @@ splent feature:spl_registry reconcile [<spl>]
 splent feature:spl_registry settle <spl> <version> [--doi ...] [--note ...]
 splent feature:spl_registry set-owner <spl> <email>
 splent feature:spl_registry visibility <spl> public|withdrawn
+splent feature:spl_registry features
+splent feature:spl_registry feature-visibility <repository> public|withdrawn
 ```
 
 `splent db:seed` runs `SplRegistrySeeder`, which **carries the founding product

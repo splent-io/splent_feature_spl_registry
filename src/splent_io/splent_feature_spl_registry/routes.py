@@ -1,8 +1,9 @@
 """The registry over HTTP.
 
-Four JSON endpoints and one page. Publishing, and following a publication,
-carry a splent token; the rest are public, because the splent CLI and the
-marketplace index builder read them, and neither of those has an account.
+Six JSON endpoints and one page. Publishing, following a publication and
+listing a feature carry a splent token; the rest are public, because the
+splent CLI and the marketplace index builder read them, and neither of those
+has an account.
 
 Nothing in here decides policy. Every refusal comes out of the service as a
 RegistryError carrying its own status code, so the rules live in exactly one
@@ -20,6 +21,7 @@ from splent_io.splent_feature_spl_registry.services import RegistryError
 from splent_framework.services.service_locator import service_proxy
 
 registry_service = service_proxy("SplRegistryService")
+listing_service = service_proxy("FeatureListingService")
 
 # The scope apikeys grants for writing to the registry. Reading needs none:
 # the listings are public.
@@ -209,6 +211,35 @@ def api_release_status(name, version):
         return _error(exc)
     result["status_url"] = _status_url(name, version)
     return jsonify(result), 200
+
+
+# =====================================================================
+# FEATURE LISTINGS, read by the index builder
+# =====================================================================
+
+
+@spl_registry_bp.route("/api/v1/features", methods=["GET"])
+def api_list_features():
+    """Every feature repository developers listed here, for the index builder."""
+    return jsonify(listing_service.index_payload()), 200
+
+
+@spl_registry_bp.route("/api/v1/features", methods=["POST"])
+@require_token(WRITE_SCOPE)
+def api_list_feature():
+    """List a feature repository, sent as ``{"repository": "host/org/name"}``.
+
+    201 when it is new, 200 when it was already listed. Either way the index
+    picks it up on its next build, from the repository's own contract.
+    """
+    body = request.get_json(silent=True) or {}
+    try:
+        listing, created = listing_service.list_feature(
+            body.get("repository"), g.api_user
+        )
+    except RegistryError as exc:
+        return _error(exc)
+    return jsonify(listing), 201 if created else 200
 
 
 # =====================================================================
