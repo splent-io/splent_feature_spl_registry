@@ -185,6 +185,31 @@ def test_a_group_rule_follows_its_kind_and_where_it_sits(owner, rule):
     assert _group(_describe(), owner)["rule"] == rule
 
 
+def _with_required(owner, required):
+    import copy
+
+    index = copy.deepcopy(INDEX)
+    for group in index["spls"][0]["model"]["alternative_groups"]:
+        if group["owner"] == owner:
+            group["required"] = required
+    return index
+
+
+def test_a_group_the_index_calls_required_is_required():
+    # The members read as optional, but the solver found the group's owner
+    # in every product, as with openhubs_spl's identities.
+    model = _describe(_with_required("captcha", True))
+
+    assert _group(model, "captcha")["rule"] == feature_model.EXACTLY_ONE
+    assert "captcha" in [i.get("owner") for i in _items(model, "always")]
+
+
+def test_the_index_can_also_say_a_group_is_not_required():
+    model = _describe(_with_required("session", False))
+
+    assert _group(model, "session")["rule"] == feature_model.AT_MOST_ONE
+
+
 def test_a_required_or_group_asks_for_at_least_one():
     assert feature_model.group_rule("or", True) == feature_model.AT_LEAST_ONE
 

@@ -80,7 +80,9 @@ def _groups(model: dict, features: dict) -> dict:
 
     ``alternative_groups`` is what the configurator reads, so it wins. A member
     that only says which group it is in (an index written before that list
-    existed) still lands in its group.
+    existed) still lands in its group. A group is required when the index
+    says so; an index without that word makes it required when a member is
+    mandatory.
     """
     groups: dict[str, dict] = {}
     for group in model.get("alternative_groups") or []:
@@ -89,6 +91,8 @@ def _groups(model: dict, features: dict) -> dict:
         owner = str(group["owner"])
         kind = group.get("kind") if group.get("kind") in GROUP_KINDS else "alternative"
         entry = groups.setdefault(owner, {"kind": kind, "members": []})
+        if isinstance(group.get("required"), bool):
+            entry["declared"] = group["required"]
         for member in group.get("members") or []:
             if member in features and member not in entry["members"]:
                 entry["members"].append(member)
@@ -107,8 +111,13 @@ def _groups(model: dict, features: dict) -> dict:
     order = list(features)
     for entry in groups.values():
         entry["members"].sort(key=order.index)
-        entry["required"] = any(
-            features[m].get("presence") == "mandatory" for m in entry["members"]
+        declared = entry.pop("declared", None)
+        entry["required"] = (
+            declared
+            if declared is not None
+            else any(
+                features[m].get("presence") == "mandatory" for m in entry["members"]
+            )
         )
         entry["rule"] = group_rule(entry["kind"], entry["required"])
     return {owner: g for owner, g in groups.items() if g["members"]}
