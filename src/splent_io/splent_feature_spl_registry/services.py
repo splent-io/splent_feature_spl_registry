@@ -955,6 +955,7 @@ class SplRegistryService(BaseService):
         try:
             dataset_id = spl.uvlhub_dataset_id or self._adopt_dataset(spl, release)
             if dataset_id:
+                dataset_id = self._newest_in_lineage(spl, release, dataset_id)
                 # A dataset id is NEVER taken from the request. It comes from
                 # this row, which UVLHub itself filled in. Reading it from the
                 # client would let any authenticated developer push a version
@@ -1081,6 +1082,60 @@ class SplRegistryService(BaseService):
         self.repository.update(spl.id, uvlhub_dataset_id=dataset_id)
         self.releases.update(release.id, uvlhub_dataset_id=dataset_id)
         return dataset_id
+
+    def _newest_in_lineage(self, spl: Spl, release, dataset_id: int) -> int:
+        """The dataset a new version has to hang from.
+
+        UVLHub only versions the newest dataset of a lineage. The id on the row
+        can lag behind it: a release settled by reconciliation or by an
+        administrator keeps the id it was sent with, so the next publication
+        named a superseded dataset and UVLHub refused it.
+
+        The lineage is read before anything irreversible, so a failure settles
+        the reservation as FAILED and the same bytes may go again. A newest
+        version whose DOI no release of this line holds is refused rather than
+        versioned onto: it is a publication this side has not accounted for.
+        """
+        try:
+            latest = (uvlhub.versions(dataset_id) or {}).get("latest") or {}
+        except uvlhub.UvlhubError as exc:
+            self._settle(release, RELEASE_FAILED, detail=str(exc))
+            raise RegistryError(
+                "uvlhub_unavailable",
+                _(
+                    "UVLHub could not be asked for the newest version of "
+                    "'{name}', so nothing was published. Nothing was minted "
+                    "either, so the same model can be sent again."
+                ).format(name=spl.name),
+                502,
+            ) from exc
+
+        newest = _as_int(latest.get("dataset_id"))
+        if not newest or newest == dataset_id:
+            return dataset_id
+
+        doi = str(latest.get("doi") or "").strip()
+        known = {row.doi for row in self.releases.list_for_spl(spl.id) if row.doi}
+        known.add(spl.latest_doi or "")
+        if doi not in known:
+            self._settle(
+                release,
+                RELEASE_FAILED,
+                detail=f"The newest version on UVLHub, {doi}, is not a release of this line.",
+            )
+            raise RegistryError(
+                "dataset_unresolved",
+                _(
+                    "The newest version of '{name}' on UVLHub is {doi}, which "
+                    "no release of this line holds. An administrator has to "
+                    "reconcile it before the line takes another version."
+                ).format(name=spl.name, doi=doi or "?"),
+                409,
+            )
+
+        self.repository.update(spl.id, uvlhub_dataset_id=newest)
+        self.releases.update(release.id, uvlhub_dataset_id=newest)
+        return newest
 
     def _create_and_publish(self, release, payload, title, description, author):
         """First release of a line: create the draft, then mint the DOI.

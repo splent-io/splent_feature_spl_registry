@@ -100,7 +100,7 @@ def user(user_id=7, email="owner@example.com"):
 
 
 @pytest.fixture
-def service(test_app):
+def service(test_app, monkeypatch):
     """A service whose three repositories are mocks, inside an app context.
 
     The app is there only so app.config and the service locator resolve. Not a
@@ -113,6 +113,13 @@ def service(test_app):
     gate holds is tested at the integration level, where there is a real
     database to hold it against.
     """
+    # The lineage of a line the registry has kept up with ends at the dataset
+    # on its row. A test about a lagging row replaces this.
+    monkeypatch.setattr(
+        uvlhub,
+        "versions",
+        lambda dataset_id: {"latest": {"dataset_id": dataset_id}},
+    )
     with test_app.app_context():
         instance = SplRegistryService()
         instance.repository = MagicMock()
@@ -723,6 +730,78 @@ def test_a_line_with_a_dataset_is_versioned_not_recreated(service, monkeypatch):
     service.publish_release("demo_spl", upload(), user())
 
     assert seen["dataset_id"] == 99
+
+
+def test_a_lagging_dataset_id_is_moved_onto_the_newest_version(service, monkeypatch):
+    """UVLHub only versions the newest dataset of a lineage.
+
+    A release settled by reconciliation kept the id it was sent with, so the
+    row still named a superseded dataset and the next publication was refused.
+    """
+    service.repository.get_by_name.return_value = fake_spl(
+        uvlhub_dataset_id=101, latest_doi="10.5072/zenodo.2"
+    )
+    service.releases.create.return_value = fake_release(version=3)
+    service.releases.list_for_spl.return_value = [
+        fake_release(version=2, doi="10.5072/zenodo.2")
+    ]
+    monkeypatch.setattr(
+        uvlhub,
+        "versions",
+        lambda _id: {"latest": {"dataset_id": 102, "doi": "10.5072/zenodo.2"}},
+    )
+    seen = {}
+
+    def record(dataset_id, _content, _filename):
+        seen["dataset_id"] = dataset_id
+        return {"doi": "10.5072/zenodo.3", "files": [{"name": "demo_spl.uvl"}]}
+
+    monkeypatch.setattr(uvlhub, "new_version", record)
+    monkeypatch.setattr(uvlhub, "fetch_published", lambda *_a, **_kw: b"")
+
+    service.publish_release("demo_spl", upload(), user())
+
+    assert seen["dataset_id"] == 102
+    service.repository.update.assert_any_call(
+        service.repository.get_by_name.return_value.id, uvlhub_dataset_id=102
+    )
+
+
+def test_a_newest_version_no_release_holds_is_refused(service, monkeypatch):
+    service.repository.get_by_name.return_value = fake_spl(
+        uvlhub_dataset_id=101, latest_doi="10.5072/zenodo.2"
+    )
+    service.releases.create.return_value = fake_release(version=3)
+    service.releases.list_for_spl.return_value = []
+    monkeypatch.setattr(
+        uvlhub,
+        "versions",
+        lambda _id: {"latest": {"dataset_id": 103, "doi": "10.5072/zenodo.9"}},
+    )
+    monkeypatch.setattr(
+        uvlhub, "new_version", _raiser(AssertionError("must not version"))
+    )
+
+    with pytest.raises(RegistryError) as caught:
+        service.publish_release("demo_spl", upload(), user())
+
+    assert caught.value.code == "dataset_unresolved"
+
+
+def test_a_lineage_that_cannot_be_read_mints_nothing(service, monkeypatch):
+    service.repository.get_by_name.return_value = fake_spl(uvlhub_dataset_id=101)
+    service.releases.create.return_value = fake_release(version=3)
+    monkeypatch.setattr(
+        uvlhub, "versions", _raiser(uvlhub.UvlhubUnavailable("timed out"))
+    )
+    monkeypatch.setattr(
+        uvlhub, "new_version", _raiser(AssertionError("must not version"))
+    )
+
+    with pytest.raises(RegistryError) as caught:
+        service.publish_release("demo_spl", upload(), user())
+
+    assert caught.value.code == "uvlhub_unavailable"
 
 
 def test_the_dataset_id_comes_from_the_row_never_from_the_request(service, monkeypatch):

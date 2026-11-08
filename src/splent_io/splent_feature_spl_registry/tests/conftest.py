@@ -320,6 +320,13 @@ def uvlhub_accepts(monkeypatch):
     monkeypatch.setattr(uvlhub, "upload", upload)
     monkeypatch.setattr(uvlhub, "publish", publish)
     monkeypatch.setattr(uvlhub, "new_version", new_version)
+    # A lineage whose newest version is the dataset asked about, which is what
+    # a line the registry has kept up with looks like.
+    monkeypatch.setattr(
+        uvlhub,
+        "versions",
+        lambda dataset_id: {"dataset_id": dataset_id, "latest": {"dataset_id": dataset_id}},
+    )
     # Verification downloads whatever was last sent, so a normal publication
     # comes out verified rather than mismatched.
     monkeypatch.setattr(uvlhub, "fetch_published", lambda *_a, **_kw: seen["served"])
