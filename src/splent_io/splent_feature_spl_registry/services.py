@@ -672,9 +672,16 @@ class SplRegistryService(BaseService):
         raise self.unknown_spl_error(name)
 
     def _check_claim_quota(self, user) -> None:
-        """The ceiling on how many product lines one developer may own."""
+        """The ceiling on how many product lines one developer may own.
+
+        0 (the default) is no ceiling: a developer may own as many lines as
+        they publish, bounded only by the release quotas, which are what
+        protect the shared key.
+        """
+        ceiling = int(current_app.config.get("SPL_REGISTRY_MAX_SPLS_PER_USER") or 0)
+        if ceiling <= 0:
+            return
         owned = self.repository.count_for_owner(user.id)
-        ceiling = int(current_app.config.get("SPL_REGISTRY_MAX_SPLS_PER_USER", 5))
         if owned >= ceiling:
             raise RegistryError(
                 "quota_exceeded",

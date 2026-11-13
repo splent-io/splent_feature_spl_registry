@@ -458,10 +458,22 @@ def test_owning_too_many_lines_stops_a_new_claim(service):
         with pytest.raises(RegistryError) as caught:
             service.publish_release("demo_spl", upload(), user())
     finally:
-        current_app.config["SPL_REGISTRY_MAX_SPLS_PER_USER"] = 5
+        current_app.config["SPL_REGISTRY_MAX_SPLS_PER_USER"] = 0
 
     assert caught.value.code == "quota_exceeded"
     service.repository.create.assert_not_called()
+
+
+def test_no_ceiling_on_lines_by_default(service):
+    from flask import current_app
+
+    service.repository.get_by_name.return_value = None
+    current_app.config["SPL_REGISTRY_MAX_SPLS_PER_USER"] = 0
+    service.repository.count_for_owner.return_value = 500
+
+    service._check_claim_quota(user())
+
+    service.repository.count_for_owner.assert_not_called()
 
 
 # ── Quotas ───────────────────────────────────────────────────────────

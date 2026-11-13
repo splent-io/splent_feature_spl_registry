@@ -130,7 +130,7 @@ def test_concurrent_publications_never_overshoot_the_global_ceiling(
             spent = SplRegistryService().key_calls.count_recent(24)
     finally:
         app.config["SPL_REGISTRY_MAX_RELEASES_TOTAL"] = 100
-        app.config["SPL_REGISTRY_MAX_SPLS_PER_USER"] = 5
+        app.config["SPL_REGISTRY_MAX_SPLS_PER_USER"] = 0
 
     unexpected = [o for o in outcomes if o.startswith("unexpected")]
     assert unexpected == []

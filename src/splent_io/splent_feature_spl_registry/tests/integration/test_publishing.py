@@ -408,7 +408,7 @@ def test_the_ceiling_on_how_many_lines_one_developer_owns(
                 "other_spl", upload(second, "other_spl.uvl"), developer
             )
     finally:
-        test_client.application.config["SPL_REGISTRY_MAX_SPLS_PER_USER"] = 5
+        test_client.application.config["SPL_REGISTRY_MAX_SPLS_PER_USER"] = 0
 
     assert caught.value.code == "quota_exceeded"
     assert db.session.query(Spl).count() == 1
@@ -574,7 +574,7 @@ def test_a_withdrawn_name_and_a_free_name_answer_the_same_thing(
                 developer,
             )
     finally:
-        test_client.application.config["SPL_REGISTRY_MAX_SPLS_PER_USER"] = 5
+        test_client.application.config["SPL_REGISTRY_MAX_SPLS_PER_USER"] = 0
 
     assert on_free.value.to_payload() == on_withdrawn.value.to_payload()
     assert on_free.value.status == on_withdrawn.value.status == 429

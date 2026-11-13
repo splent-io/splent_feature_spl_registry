@@ -421,7 +421,7 @@ def test_probing_at_the_ceiling_cannot_tell_a_withdrawn_name_from_a_free_one(
             name="withdrawn_spl",
         )
     finally:
-        test_client.application.config["SPL_REGISTRY_MAX_SPLS_PER_USER"] = 5
+        test_client.application.config["SPL_REGISTRY_MAX_SPLS_PER_USER"] = 0
 
     assert on_free.status_code == on_withdrawn.status_code == 429
     assert on_free.get_json() == on_withdrawn.get_json()

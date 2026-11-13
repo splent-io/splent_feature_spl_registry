@@ -142,7 +142,7 @@ Every variable has a working default; the feature runs with no `.env` entry.
 | `SPL_REGISTRY_MAX_RELEASES_PER_USER` | `10`                     | per developer, per window |
 | `SPL_REGISTRY_MAX_RELEASES_PER_SPL`  | `5`                      | per product line, per window |
 | `SPL_REGISTRY_MAX_RELEASES_TOTAL`    | `100`                    | the ceiling that bounds the single key |
-| `SPL_REGISTRY_MAX_SPLS_PER_USER`     | `5`                      | product lines one developer may own |
+| `SPL_REGISTRY_MAX_SPLS_PER_USER`     | `0`                      | product lines one developer may own (0: no limit) |
 | `SPL_REGISTRY_MAX_FEATURES_PER_USER` | `50`                     | feature repositories one developer may list |
 
 `UVLHUB_API_KEY` is deliberately never copied into `app.config`: that mapping

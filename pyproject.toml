@@ -88,7 +88,7 @@ SPL_REGISTRY_QUOTA_WINDOW_HOURS = 24
 SPL_REGISTRY_MAX_RELEASES_PER_USER = 10
 SPL_REGISTRY_MAX_RELEASES_PER_SPL = 5
 SPL_REGISTRY_MAX_RELEASES_TOTAL = 100
-SPL_REGISTRY_MAX_SPLS_PER_USER = 5
+SPL_REGISTRY_MAX_SPLS_PER_USER = 0
 SPL_REGISTRY_MAX_FEATURES_PER_USER = 50
 
 [tool.splent.config_schema]
@@ -103,5 +103,5 @@ SPL_REGISTRY_QUOTA_WINDOW_HOURS = { type = "int", min = 1, bind = "deploy", help
 SPL_REGISTRY_MAX_RELEASES_PER_USER = { type = "int", min = 0, bind = "deploy", help = "Releases one developer may publish in the window." }
 SPL_REGISTRY_MAX_RELEASES_PER_SPL = { type = "int", min = 0, bind = "deploy", help = "Releases one product line may receive in the window." }
 SPL_REGISTRY_MAX_RELEASES_TOTAL = { type = "int", min = 0, bind = "deploy", help = "Releases the whole marketplace may publish in the window, the ceiling on its one UVLHub key." }
-SPL_REGISTRY_MAX_SPLS_PER_USER = { type = "int", min = 0, bind = "deploy", help = "Product lines one developer may own." }
+SPL_REGISTRY_MAX_SPLS_PER_USER = { type = "int", min = 0, bind = "deploy", help = "Product lines one developer may own; 0 is no limit." }
 SPL_REGISTRY_MAX_FEATURES_PER_USER = { type = "int", min = 0, bind = "deploy", help = "Feature repositories one developer may list." }
