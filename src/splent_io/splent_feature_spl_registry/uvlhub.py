@@ -42,9 +42,9 @@ DEFAULT_TIMEOUT = 60
 # Zenodo calls in a row on UVLHub's side. They run in the background, so they
 # can afford to wait for an answer rather than give up on one that is coming.
 DEFAULT_PUBLISH_TIMEOUT = 600
-# UVLHub's own cap on a UVL payload (app/features/dataset/routes.py,
-# UVL_MAX_BYTES). Mirrored so the marketplace refuses locally exactly what the
-# other side would refuse remotely.
+# UVLHub's own cap on a UVL payload, which it enforces on upload. Mirrored so
+# the marketplace refuses locally exactly what the other side would refuse
+# remotely.
 UVL_MAX_BYTES = 1 * 1024 * 1024
 
 
