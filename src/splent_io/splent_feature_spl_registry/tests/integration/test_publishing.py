@@ -248,6 +248,25 @@ def test_bytes_whose_outcome_is_unknown_are_never_sent_again(
     assert uvlhub_accepts["publishes"] == []
 
 
+def test_a_model_the_hub_sent_to_review_is_not_sent_again(
+    registry, developer, valid_uvl, uvlhub_accepts
+):
+    """UVLHub mints its DOI when a curator approves it, days later. Freeing
+    the bytes meanwhile would end with a second DOI for the same model."""
+    uvlhub_accepts["fail"] = uvlhub.UvlhubPending("It waits for a reviewer.")
+    with pytest.raises(RegistryError) as sent:
+        registry.publish_release("demo_spl", upload(valid_uvl), developer)
+    assert sent.value.code == "release_pending"
+    assert "It waits for a reviewer." in str(sent.value)
+
+    uvlhub_accepts["fail"] = None
+    with pytest.raises(RegistryError) as again:
+        registry.publish_release("demo_spl", upload(valid_uvl), developer)
+
+    assert again.value.code == "release_undetermined"
+    assert uvlhub_accepts["publishes"] == []
+
+
 def test_an_administrator_settles_an_unknown_release_and_frees_the_bytes(
     registry, developer, valid_uvl, uvlhub_accepts, monkeypatch
 ):

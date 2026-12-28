@@ -41,6 +41,48 @@ def test_a_5xx_on_a_call_that_mints_nothing_is_a_refusal(test_app):
             uvlhub._check_response(answer(500), "upload")
 
 
+@pytest.mark.parametrize(
+    "status, code",
+    [(423, "publication_under_review"), (409, "publication_in_progress")],
+)
+def test_a_model_that_waits_to_be_published_is_not_a_refusal(test_app, status, code):
+    """A curator approves it days later and the DOI is minted then. Sending
+    the same bytes meanwhile would end with two."""
+    body = {"error": code, "code": code, "message": "It waits for a reviewer."}
+    with test_app.app_context():
+        with pytest.raises(uvlhub.UvlhubPending, match="waits for a reviewer"):
+            uvlhub._check_response(answer(status, body), "publish", irreversible=True)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "publication_paused",
+        "email_unconfirmed",
+        "publication_review_unavailable",
+    ],
+)
+def test_what_the_hub_holds_without_taking_it_is_a_refusal(test_app, code):
+    body = {"error": code, "code": code, "message": "Nothing was published."}
+    with test_app.app_context():
+        with pytest.raises(uvlhub.UvlhubRejected, match="Nothing was published"):
+            uvlhub._check_response(answer(423, body), "publish", irreversible=True)
+
+
+def test_a_5xx_that_says_nothing_was_minted_is_a_refusal(test_app):
+    body = {"error": "Zenodo cannot be reached.", "minted": False}
+    with test_app.app_context():
+        with pytest.raises(uvlhub.UvlhubRejected):
+            uvlhub._check_response(answer(503, body), "publish", irreversible=True)
+
+
+def test_a_5xx_that_does_not_know_whether_it_minted_is_undetermined(test_app):
+    body = {"error": "Zenodo did not answer.", "minted": None}
+    with test_app.app_context():
+        with pytest.raises(uvlhub.UvlhubUnavailable):
+            uvlhub._check_response(answer(503, body), "publish", irreversible=True)
+
+
 class _Recorder:
     """Stands in for requests, and only remembers how long it was told to wait."""
 

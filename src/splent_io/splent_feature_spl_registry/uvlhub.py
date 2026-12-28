@@ -72,6 +72,20 @@ class UvlhubUnavailable(UvlhubError):
     """
 
 
+class UvlhubPending(UvlhubUnavailable):
+    """UVLHub took the model and has not published it yet.
+
+    A curator has to approve it first, or it is being published already.
+    Either way the DOI comes later and without this side asking again, so a
+    second copy sent meanwhile would end with a DOI of its own.
+    """
+
+
+#: What UVLHub answers, below 500, for a model that it holds and may publish
+#: later. Every other refusal below 500 leaves nothing behind.
+PENDING_CODES = ("publication_under_review", "publication_in_progress")
+
+
 def base_url() -> str:
     """The UVLHub instance this marketplace publishes to."""
     configured = (current_app.config.get("UVLHUB_URL") or "").strip()
@@ -119,16 +133,25 @@ def _headers() -> dict:
     return {"X-API-Key": key}
 
 
-def _server_message(response) -> str:
-    """The human readable part of a UVLHub error response."""
+def _answer_body(response) -> dict:
+    """What UVLHub answered, or nothing when it is not a JSON object."""
     try:
         data = response.json()
     except ValueError:
-        data = None
-    if isinstance(data, dict):
-        for key in ("error", "message", "detail"):
-            if data.get(key):
-                return str(data[key])[:500]
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _server_message(response) -> str:
+    """The human readable part of a UVLHub error response."""
+    data = _answer_body(response)
+    # Where both come, ``error`` is the code and ``message`` the sentence.
+    keys = ("error", "message", "detail")
+    if data.get("message") and data.get("error") == data.get("code"):
+        keys = ("message",)
+    for key in keys:
+        if data.get(key):
+            return str(data[key])[:500]
     text = (getattr(response, "text", "") or "").strip()
     return text[:300] if text else f"HTTP {response.status_code}"
 
@@ -137,7 +160,9 @@ def _check_response(response, action: str, irreversible: bool = False) -> dict:
     """Return the JSON body, or raise the right kind of failure.
 
     A 4xx is a refusal UVLHub decided on before doing anything, so it is
-    determinate. A 2xx whose body cannot be read is NOT: the work may well have
+    determinate, except for the two that say the DOI comes later
+    (``PENDING_CODES``): a hub that reviews what it publishes answers 423 and
+    mints the DOI the day a curator approves it. A 2xx whose body cannot be read is NOT: the work may well have
     been done, and only the report of it was lost.
 
     Neither is a 5xx on a call that mints a DOI. A proxy in front of UVLHub
@@ -145,9 +170,13 @@ def _check_response(response, action: str, irreversible: bool = False) -> dict:
     DOI, and UVLHub itself can fail after Zenodo has already published. Calling
     that a refusal would free the same bytes to be sent again and mint a second
     permanent DOI, so it is reported as unavailable instead, and the release
-    stays undetermined until the DOI is found or ruled out.
+    stays undetermined until the DOI is found or ruled out. The one 5xx that
+    is a refusal is the one that says so, with ``"minted": false``.
     """
-    if irreversible and response.status_code >= 500:
+    said = _answer_body(response)
+    if irreversible and said.get("code") in PENDING_CODES:
+        raise UvlhubPending(_server_message(response))
+    if irreversible and response.status_code >= 500 and said.get("minted") is not False:
         raise UvlhubUnavailable(
             f"UVLHub answered the {action} with HTTP {response.status_code}, "
             "which does not say whether a DOI was minted: "

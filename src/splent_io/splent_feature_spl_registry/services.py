@@ -1201,6 +1201,20 @@ class SplRegistryService(BaseService):
             release.uvlhub_dataset_id,
             exc,
         )
+        if isinstance(exc, uvlhub.UvlhubPending):
+            return RegistryError(
+                "release_pending",
+                _(
+                    "UVLHub has the model and has not published it yet: "
+                    "{reason} Do not send it again. The registry looks for "
+                    "release {version} on UVLHub by itself, and this same "
+                    "model sent later is answered with its DOI once it is "
+                    "published."
+                ).format(reason=str(exc), version=release.version),
+                409,
+                version=release.version,
+                state=RELEASE_UNKNOWN,
+            )
         return RegistryError(
             "release_undetermined",
             _(

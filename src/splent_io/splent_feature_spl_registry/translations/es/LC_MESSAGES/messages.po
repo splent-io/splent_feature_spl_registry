@@ -287,6 +287,19 @@ msgstr ""
 msgid "UVLHub created no dataset for the model."
 msgstr "UVLHub no creó ningún conjunto de datos para el modelo."
 
+#: src/splent_io/splent_feature_spl_registry/services.py:1195
+#, python-brace-format
+msgid ""
+"UVLHub has the model and has not published it yet: {reason} Do not send "
+"it again. The registry looks for release {version} on UVLHub by itself, "
+"and this same model sent later is answered with its DOI once it is "
+"published."
+msgstr ""
+"UVLHub ya tiene el modelo y todavía no lo ha publicado: {reason} No lo "
+"vuelvas a enviar. El registro busca por sí solo la versión {version} en "
+"UVLHub, y si vuelves a enviar este mismo modelo más adelante recibirás su "
+"DOI en cuanto se publique."
+
 #: src/splent_io/splent_feature_spl_registry/services.py:1145
 #, python-brace-format
 msgid ""
