@@ -881,3 +881,21 @@ def test_a_line_with_nothing_published_offers_no_command(test_client, make_spl):
     page = test_client.get(f"{PAGE_URL}/demo_spl").get_data(as_text=True)
 
     assert "product:create" not in page
+
+
+def test_the_line_shows_the_products_built_from_it(
+    test_client, make_spl, owner, monkeypatch
+):
+    app = test_client.application
+    make_spl(name="demo_spl", owner_id=owner.id, latest_doi="10.5281/zenodo.1")
+
+    class Marketplace(app.splent_services.get("MarketplaceService", object)):
+        def products_of_line(self, name):
+            return [{"name": "campus_site"}] if name == "demo_spl" else []
+
+    monkeypatch.setitem(app.splent_services, "MarketplaceService", Marketplace)
+    page = test_client.get("/marketplace/spls/demo_spl").get_data(as_text=True)
+    if "marketplace.product" in app.view_functions:
+        assert 'href="/marketplace/products/campus_site"' in page
+    else:
+        assert "campus_site" not in page

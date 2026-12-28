@@ -18,7 +18,7 @@ from flask_babel import gettext as _
 from splent_io.splent_feature_apikeys.decorators import require_token
 from splent_io.splent_feature_spl_registry import spl_registry_bp, uvlhub
 from splent_io.splent_feature_spl_registry.services import RegistryError
-from splent_framework.services.service_locator import service_proxy
+from splent_framework.services.service_locator import get_all_services, service_proxy
 
 registry_service = service_proxy("SplRegistryService")
 listing_service = service_proxy("FeatureListingService")
@@ -86,6 +86,26 @@ def _feature_link():
     if "marketplace.detail" not in current_app.view_functions:
         return None
     return lambda short: url_for("marketplace.detail", short=short)
+
+
+def _line_products(spl) -> list[dict]:
+    """The products built from this line, each with the page it leads to.
+
+    The marketplace knows them, from its index. Like the links above, they
+    are there only when the product installs a marketplace that lists them.
+    """
+    if "marketplace.product" not in current_app.view_functions:
+        return []
+    service = get_all_services(current_app).get("MarketplaceService")
+    if service is None or not hasattr(service, "products_of_line"):
+        return []
+    return [
+        {
+            "name": product["name"],
+            "url": url_for("marketplace.product", name=product["name"]),
+        }
+        for product in service().products_of_line(spl.name)
+    ]
 
 
 def start_command(spl) -> str | None:
@@ -291,6 +311,7 @@ def detail(name):
             for release in releases
         },
         start_command=start_command(spl),
+        products=_line_products(spl),
         catalog=registry_service.catalog_model(spl, _feature_link()),
     )
 

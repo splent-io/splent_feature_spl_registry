@@ -659,3 +659,6 @@ msgstr "Un administrador retiró {repository} de este marketplace."
 #, python-brace-format
 msgid "You have listed {listed} features, which is the limit."
 msgstr "Has listado {listed} features, que es el límite."
+
+msgid "Products built from this line"
+msgstr "Productos creados a partir de esta línea"

@@ -154,6 +154,15 @@
             </section>
             {% endif %}
 
+            {% if products %}
+            <section class="store-install splreg-products" aria-labelledby="splreg-products-title">
+                <h2 class="store-install__title" id="splreg-products-title">{{ _("Products built from this line") }}</h2>
+                <div class="store-chipset">
+                    {% for product in products %}<a class="store-chip-link" href="{{ product.url }}">{{ product.name }}</a>{% endfor %}
+                </div>
+            </section>
+            {% endif %}
+
             <div class="store-meta-card splreg-facts">
                 <div class="store-meta-row">
                     <span class="store-meta-row__label">{{ _("Maintained by") }}</span>
