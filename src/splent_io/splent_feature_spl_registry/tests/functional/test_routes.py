@@ -899,3 +899,21 @@ def test_the_line_shows_the_products_built_from_it(
         assert 'href="/marketplace/products/campus_site"' in page
     else:
         assert "campus_site" not in page
+
+
+def test_the_line_leads_to_its_releases(test_client, make_spl, owner, monkeypatch):
+    app = test_client.application
+    make_spl(name="demo_spl", owner_id=owner.id, latest_doi="10.5281/zenodo.1")
+
+    class Marketplace(app.splent_services.get("MarketplaceService", object)):
+        def products_of_line(self, name):
+            return []
+
+        def releases_of_line(self, name):
+            return [{"version": "1.1.0"}, {"version": "1.0.0"}]
+
+    monkeypatch.setitem(app.splent_services, "MarketplaceService", Marketplace)
+    page = test_client.get("/marketplace/spls/demo_spl").get_data(as_text=True)
+    installed = "marketplace.releases" in app.view_functions
+    assert ('href="/marketplace/spls/demo_spl/releases">1.1.0</a>' in page) is installed
+    assert ("Model version" in page) is installed

@@ -168,8 +168,14 @@
                     <span class="store-meta-row__label">{{ _("Maintained by") }}</span>
                     <span class="store-meta-row__value">{{ owner or _("The marketplace") }}</span>
                 </div>
+                {% if line_release %}
                 <div class="store-meta-row">
-                    <span class="store-meta-row__label">{{ _("Latest version") }}</span>
+                    <span class="store-meta-row__label">{{ _("Newest release") }}</span>
+                    <span class="store-meta-row__value"><a href="{{ line_release.url }}">{{ line_release.version }}</a></span>
+                </div>
+                {% endif %}
+                <div class="store-meta-row">
+                    <span class="store-meta-row__label">{{ _("Model version") if line_release else _("Latest version") }}</span>
                     <span class="store-meta-row__value">{% if spl.latest_version %}{{ spl.latest_version }}{% else %}{{ _("Not published yet") }}{% endif %}</span>
                 </div>
                 <div class="store-meta-row">
@@ -308,7 +314,7 @@
 
             {# ── Every version ─────────────────────────────────────────── #}
             <section class="store-section splreg-versions" id="versions" aria-labelledby="splreg-versions-title">
-                <h2 class="store-section__title" id="splreg-versions-title">{{ ui.icon("list") }}{{ _("Versions") }}</h2>
+                <h2 class="store-section__title" id="splreg-versions-title">{{ ui.icon("list") }}{{ _("Model versions") if line_release else _("Versions") }}</h2>
 
                 {% if releases %}
                 <div class="splreg__scroll" role="region" aria-labelledby="splreg-versions-title" tabindex="0">

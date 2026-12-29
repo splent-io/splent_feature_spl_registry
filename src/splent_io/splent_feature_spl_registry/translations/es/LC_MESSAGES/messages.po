@@ -675,3 +675,12 @@ msgstr "Has listado {listed} features, que es el límite."
 
 msgid "Products built from this line"
 msgstr "Productos creados a partir de esta línea"
+
+msgid "Newest release"
+msgstr "Última versión de la línea"
+
+msgid "Model version"
+msgstr "Versión del modelo"
+
+msgid "Model versions"
+msgstr "Versiones del modelo"

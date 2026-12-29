@@ -108,6 +108,23 @@ def _line_products(spl) -> list[dict]:
     ]
 
 
+def _line_release(spl) -> dict | None:
+    """The newest release of the line and the page of them all, when the
+    product installs a marketplace whose index has releases."""
+    if "marketplace.releases" not in current_app.view_functions:
+        return None
+    service = get_all_services(current_app).get("MarketplaceService")
+    if service is None or not hasattr(service, "releases_of_line"):
+        return None
+    releases = service().releases_of_line(spl.name)
+    if not releases:
+        return None
+    return {
+        "version": releases[0]["version"],
+        "url": url_for("marketplace.releases", name=spl.name),
+    }
+
+
 def start_command(spl) -> str | None:
     """The command that creates a product on the line's latest release.
 
@@ -312,6 +329,7 @@ def detail(name):
         },
         start_command=start_command(spl),
         products=_line_products(spl),
+        line_release=_line_release(spl),
         catalog=registry_service.catalog_model(spl, _feature_link()),
     )
 
