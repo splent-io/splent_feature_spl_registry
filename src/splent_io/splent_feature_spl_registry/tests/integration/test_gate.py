@@ -51,7 +51,7 @@ def test_the_gate_admits_one_holder_at_a_time(test_client):
     def hold():
         try:
             with app.app_context():
-                with publishing_gate(db.session, timeout_seconds=5):
+                with publishing_gate(timeout_seconds=5):
                     holding.set()
                     let_go.wait(10)
         except Exception as exc:  # noqa: BLE001 - reported, not swallowed
@@ -65,7 +65,7 @@ def test_the_gate_admits_one_holder_at_a_time(test_client):
         assert failures == []
         with app.app_context():
             with pytest.raises(GateBusy):
-                with publishing_gate(db.session, timeout_seconds=1):
+                with publishing_gate(timeout_seconds=1):
                     raise AssertionError("two workers were inside the gate at once")
     finally:
         let_go.set()
@@ -77,9 +77,9 @@ def test_the_gate_admits_one_holder_at_a_time(test_client):
 def test_the_gate_is_free_again_once_its_holder_leaves(test_client):
     app = test_client.application
     with app.app_context():
-        with publishing_gate(db.session, timeout_seconds=5):
+        with publishing_gate(timeout_seconds=5):
             pass
-        with publishing_gate(db.session, timeout_seconds=5):
+        with publishing_gate(timeout_seconds=5):
             pass
 
 

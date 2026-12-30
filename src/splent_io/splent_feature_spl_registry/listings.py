@@ -92,7 +92,7 @@ class FeatureListingService(BaseService):
         if existing is not None:
             return self._existing(existing), False
         try:
-            with publishing_gate(self.repository.session, self._gate_timeout()):
+            with publishing_gate(self._gate_timeout()):
                 existing = self.repository.get_by_repository(repository)
                 if existing is not None:
                     return self._existing(existing), False

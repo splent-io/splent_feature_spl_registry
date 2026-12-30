@@ -344,7 +344,7 @@ class SplRegistryService(BaseService):
         self._reconcile_line(name, user)
 
         try:
-            with publishing_gate(self.repository.session, self._gate_timeout()):
+            with publishing_gate(self._gate_timeout()):
                 spl, release = self._decide_and_reserve(
                     name, payload, user, description, author
                 )

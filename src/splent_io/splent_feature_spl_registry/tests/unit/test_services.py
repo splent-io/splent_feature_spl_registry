@@ -156,7 +156,7 @@ def service(test_app, monkeypatch):
 
 
 @contextmanager
-def _open_gate(_session, _timeout=0):
+def _open_gate(_timeout=0):
     """A gate that is always free. See the ``service`` fixture."""
     yield
 
