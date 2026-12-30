@@ -142,6 +142,19 @@ def test_an_attribute_constraint_is_not_judged():
     assert model["constraints"] == []
 
 
+@pytest.mark.parametrize(
+    "rule", ["a >= b", "a <= b", "a == b", "(c & d) => (a >= b)", "c => a < b"]
+)
+def test_a_rule_that_compares_numbers_is_not_judged(rule):
+    """What spl:release writes between two features of a line."""
+    model = parse_uvl_structure(
+        "features\n\troot\n\t\tmandatory\n\t\t\tInteger a\n\t\t\tInteger b\n"
+        f"\t\t\tc\n\t\t\td\nconstraints\n\t{rule}\n\tc => d\n"
+    )
+
+    assert model["constraints"] == [["c", "d"]]
+
+
 # ── What it must refuse ───────────────────────────────────────────────
 
 

@@ -58,6 +58,8 @@ IDENTIFIER = re.compile(r'"[^"]+"|[A-Za-z_][A-Za-z0-9_]*')
 # and are left to flamapy rather than risking a false refusal.
 SIMPLE_CONSTRAINT = re.compile(r'^[\sA-Za-z0-9_"()&|!<=>]+$')
 CONSTRAINT_OPERATORS = re.compile(r"<=>|=>|[&|!()]")
+# What is left of <, >, <=, >= and == once the implications are out.
+COMPARISON = re.compile(r"[<>=]")
 CONSTRAINT_LITERALS = ("true", "false")
 
 PACKAGE_ATTR = re.compile(r"package\s+'([^']+)'")
@@ -401,7 +403,10 @@ def parse_constraint(content: str, number: int) -> tuple[list[list[str]], set[st
     if not SIMPLE_CONSTRAINT.match(content):
         return [], set()
 
-    tokens = [t for t in CONSTRAINT_OPERATORS.sub(" ", content).split() if t]
+    bare = CONSTRAINT_OPERATORS.sub(" ", content)
+    if COMPARISON.search(bare):
+        return [], set()  # It compares numbers: UVLHub judges it.
+    tokens = bare.split()
     for token in tokens:
         if not IDENTIFIER.fullmatch(token):
             raise UvlSyntaxError(f"'{token}' is not valid in a constraint.", number)
