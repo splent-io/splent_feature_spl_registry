@@ -26,6 +26,7 @@ from datetime import timedelta
 
 from sqlalchemy import func, or_, select, update
 
+from splent_io.splent_feature_auth.models import User
 from splent_io.splent_feature_spl_registry.models import (
     RELEASE_PUBLISHED,
     RELEASE_RESERVED,
@@ -225,6 +226,9 @@ class SplReleaseRepository(BaseRepository):
             ).all()
         )
 
+    def list_unknown(self) -> list[SplRelease]:
+        return SplRelease.query.filter_by(state=RELEASE_UNKNOWN).all()
+
 
 class SplKeyCallRepository(BaseRepository):
     """The ledger of what has been spent of the one shared UVLHub key.
@@ -313,3 +317,11 @@ class FeatureListingRepository(BaseRepository):
             )
             or 0
         )
+
+
+class AccountRepository(BaseRepository):
+    def __init__(self):
+        super().__init__(User)
+
+    def at(self, email: str) -> User | None:
+        return User.query.filter_by(email=email).first()

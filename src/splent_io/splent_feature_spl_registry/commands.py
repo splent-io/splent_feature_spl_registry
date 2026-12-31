@@ -18,22 +18,15 @@ from __future__ import annotations
 import click
 
 from splent_io.splent_feature_spl_registry.listings import FeatureListingService
-from splent_io.splent_feature_spl_registry.models import (
-    RELEASE_UNKNOWN,
-    Spl,
-    SplRelease,
-)
+from splent_io.splent_feature_spl_registry.repositories import AccountRepository
 from splent_io.splent_feature_spl_registry.services import (
     RegistryError,
     SplRegistryService,
 )
-from splent_framework.db import db
 
 
 def _resolve_owner(email: str) -> int:
-    from splent_io.splent_feature_auth.models import User
-
-    user = User.query.filter_by(email=email).first()
+    user = AccountRepository().at(email)
     if user is None:
         click.secho(f"  No account with the address {email}.", fg="red")
         raise SystemExit(1)
@@ -100,20 +93,13 @@ def stuck(hours):
     looks for it on UVLHub, and `settle` records what a person found.
     """
     service = SplRegistryService()
-    rows = list(service.stuck_releases(hours))
-    known_ids = {row.id for row in rows}
-    rows += [
-        row
-        for row in SplRelease.query.filter_by(state=RELEASE_UNKNOWN).all()
-        if row.id not in known_ids
-    ]
-
+    rows = service.releases_to_settle(hours)
     if not rows:
         click.secho("  Nothing is undetermined.", fg="green")
         return
     click.secho(f"  {len(rows)} release(s) need a human answer.", fg="yellow")
     for release in rows:
-        spl = db.session.get(Spl, release.spl_id)
+        spl = service.get_by_id(release.spl_id)
         click.echo(
             f"  {(spl.name if spl else release.spl_id):<20} v{release.version:<4} "
             f"{release.state:<10} dataset={release.uvlhub_dataset_id or '(none)'} "
@@ -144,10 +130,10 @@ def reconcile(spl_name):
         click.secho("  Nothing is undetermined.", fg="green")
         return
     for release, settled in outcomes:
-        line = db.session.get(Spl, release.spl_id)
+        line = service.get_by_id(release.spl_id)
         label = f"{(line.name if line else release.spl_id)} v{release.version}"
         if settled:
-            release = db.session.get(SplRelease, release.id) or release
+            release = service.releases.get_by_id(release.id) or release
             click.secho(f"  {label} found on UVLHub as {release.doi}.", fg="green")
         else:
             click.secho(

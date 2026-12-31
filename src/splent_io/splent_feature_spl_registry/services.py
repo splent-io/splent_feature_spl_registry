@@ -1610,6 +1610,10 @@ class SplRegistryService(BaseService):
         """Releases whose outcome nobody knows yet."""
         return self.releases.list_stuck(older_than_hours)
 
+    def releases_to_settle(self, older_than_hours: int = 1) -> list:
+        """The stuck releases, and those whose outcome is unknown."""
+        return [*self.stuck_releases(older_than_hours), *self.releases.list_unknown()]
+
     def settle_manually(
         self, release, doi: str = "", note: str = "", dataset_id=None
     ) -> None:
