@@ -82,7 +82,7 @@ top of the one before, so a second model sent meanwhile is refused with `409`.
 | GET    | `/api/v1/spls/<name>/releases/<version>` | Bearer, `write_spl`, the line's owner |
 | GET    | `/api/v1/features`              | public             |
 | POST   | `/api/v1/features`              | Bearer, `write_spl` |
-| GET    | `/marketplace/spls/<name>`      | public page        |
+| GET    | `/spls/<name>`                  | public page        |
 
 ```bash
 curl -X POST https://<marketplace>/api/v1/spls/my_line/releases \

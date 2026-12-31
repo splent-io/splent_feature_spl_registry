@@ -110,7 +110,7 @@ def _detail(env, layout="public_base.html", **context):
         "labels": routes_labels(),
         "checks": checks_labels(),
         "configure_url": "/configurator/demo_spl",
-        "lines_url": "/marketplace/spls",
+        "lines_url": "/spls",
         "latest_links": _links("10.5281/zenodo.21954373"),
         "release_links": {2: _links("10.5281/zenodo.21954373"), 1: _links("")},
         "start_command": (
@@ -150,7 +150,7 @@ def _not_found(env, layout="public_base.html", **context):
         "public_shell": layout == "public_base.html",
         "name": "no_such_spl",
         "noindex": True,
-        "lines_url": "/marketplace/spls",
+        "lines_url": "/spls",
         "site": SimpleNamespace(name="SPLENT Marketplace"),
     }
     values.update(context)
@@ -264,7 +264,7 @@ def test_the_404_tells_crawlers_to_leave_it(env):
 def test_the_404_leads_back_to_the_product_lines(env):
     page = _not_found(env)
 
-    assert 'href="/marketplace/spls"' in page
+    assert 'href="/spls"' in page
     assert "See all product lines" in page
     assert "no_such_spl" in page
 
@@ -291,7 +291,7 @@ def _app(*endpoints):
     for endpoint in endpoints:
         rule = {
             "configurator.configure": "/configurator/<spl_name>",
-            "marketplace.spls": "/marketplace/spls",
+            "marketplace.spls": "/spls",
         }[endpoint]
         app.add_url_rule(rule, endpoint=endpoint, view_func=lambda **_: "")
     return app
@@ -304,7 +304,7 @@ def test_links_point_at_the_features_the_product_installs():
 
     assert links == {
         "configure_url": "/configurator/demo_spl",
-        "lines_url": "/marketplace/spls",
+        "lines_url": "/spls",
     }
 
 
@@ -328,4 +328,4 @@ def test_the_404_has_no_line_to_configure():
     with app.test_request_context():
         links = routes._page_links(None)
 
-    assert links == {"configure_url": None, "lines_url": "/marketplace/spls"}
+    assert links == {"configure_url": None, "lines_url": "/spls"}

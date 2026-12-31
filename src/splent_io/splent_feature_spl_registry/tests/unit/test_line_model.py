@@ -131,7 +131,7 @@ INDEX = {
 }
 
 
-def _describe(index=INDEX, link=lambda short: f"/marketplace/{short}"):
+def _describe(index=INDEX, link=lambda short: f"/features/{short}"):
     return feature_model.describe(
         feature_model.find_line(index, "demo_spl"), index, link
     )
@@ -219,7 +219,7 @@ def test_each_feature_carries_what_the_index_says_about_it():
 
     assert theme["version"] == "0.13.0"
     assert theme["description"] == "Public shell and design tokens"
-    assert theme["url"] == "/marketplace/theme"
+    assert theme["url"] == "/features/theme"
     assert theme["published"] is True
 
 
@@ -381,7 +381,7 @@ def _with_model(env, **context):
 def test_the_page_draws_the_tree_with_versions_descriptions_and_links(env):
     page = _with_model(env)
 
-    assert 'href="/marketplace/theme"' in page
+    assert 'href="/features/theme"' in page
     assert "v0.13.0" in page
     assert "Public shell and design tokens" in page
     assert "Always included" in page and "Optional" in page

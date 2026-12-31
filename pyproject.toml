@@ -31,7 +31,7 @@ description = "Registry of software product lines and listed feature repositorie
 archetype = "full"
 
 [tool.splent.contract.provides]
-routes     = ["/api/v1/features", "/api/v1/spls", "/api/v1/spls/<name>", "/api/v1/spls/<name>/releases", "/api/v1/spls/<name>/releases/<int:version>", "/marketplace/spls/<name>"]
+routes     = ["/api/v1/features", "/api/v1/spls", "/api/v1/spls/<name>", "/api/v1/spls/<name>/releases", "/api/v1/spls/<name>/releases/<int:version>", "/spls/<name>"]
 blueprints = ["spl_registry_bp"]
 models     = ["FeatureListing", "Spl", "SplKeyCall", "SplRelease"]
 commands   = ["feature-visibility", "features", "list", "reconcile", "set-owner", "settle", "stuck", "visibility"]

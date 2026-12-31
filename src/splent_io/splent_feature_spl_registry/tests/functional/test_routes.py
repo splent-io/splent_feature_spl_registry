@@ -18,7 +18,7 @@ from splent_io.splent_feature_spl_registry.models import (
 from splent_framework.db import db
 
 SPLS_URL = "/api/v1/spls"
-PAGE_URL = "/marketplace/spls"
+PAGE_URL = "/spls"
 
 
 def releases_url(name="demo_spl"):
@@ -603,7 +603,7 @@ def test_a_marketplace_with_no_key_says_so_rather_than_failing_oddly(
 
 
 # =====================================================================
-# GET /marketplace/spls/<name> — the public page
+# GET /spls/<name> — the public page
 # =====================================================================
 
 
@@ -825,7 +825,7 @@ def test_the_page_shows_the_feature_model_from_the_marketplace_index(
     )
     assert "Not in the marketplace yet" in page
     if "marketplace.detail" in test_client.application.view_functions:
-        assert 'href="/marketplace/auth"' in page
+        assert 'href="/features/auth"' in page
 
 
 def test_the_page_works_without_the_marketplace_feature(test_client, make_spl, owner):
@@ -894,9 +894,9 @@ def test_the_line_shows_the_products_built_from_it(
             return [{"name": "campus_site"}] if name == "demo_spl" else []
 
     monkeypatch.setitem(app.splent_services, "MarketplaceService", Marketplace)
-    page = test_client.get("/marketplace/spls/demo_spl").get_data(as_text=True)
+    page = test_client.get("/spls/demo_spl").get_data(as_text=True)
     if "marketplace.product" in app.view_functions:
-        assert 'href="/marketplace/products/campus_site"' in page
+        assert 'href="/products/campus_site"' in page
     else:
         assert "campus_site" not in page
 
@@ -913,7 +913,7 @@ def test_the_line_leads_to_its_releases(test_client, make_spl, owner, monkeypatc
             return [{"version": "1.1.0"}, {"version": "1.0.0"}]
 
     monkeypatch.setitem(app.splent_services, "MarketplaceService", Marketplace)
-    page = test_client.get("/marketplace/spls/demo_spl").get_data(as_text=True)
+    page = test_client.get("/spls/demo_spl").get_data(as_text=True)
     installed = "marketplace.releases" in app.view_functions
-    assert ('href="/marketplace/spls/demo_spl/releases">1.1.0</a>' in page) is installed
+    assert ('href="/spls/demo_spl/releases">1.1.0</a>' in page) is installed
     assert ("Model version" in page) is installed

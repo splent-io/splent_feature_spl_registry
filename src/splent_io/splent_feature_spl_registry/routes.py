@@ -284,7 +284,7 @@ def api_list_feature():
 # =====================================================================
 
 
-@spl_registry_bp.route("/marketplace/spls/<name>", methods=["GET"])
+@spl_registry_bp.route("/spls/<name>", methods=["GET"])
 def detail(name):
     """Every release of one product line, with its version, DOI, date and
     publisher."""
