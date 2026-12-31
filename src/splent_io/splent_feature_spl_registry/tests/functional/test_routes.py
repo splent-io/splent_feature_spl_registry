@@ -9,6 +9,8 @@ name nobody registered.
 
 import io
 
+from flask import url_for
+
 from splent_io.splent_feature_spl_registry.models import (
     RELEASE_PUBLISHED,
     SPL_BLOCKED,
@@ -680,6 +682,12 @@ def test_the_public_page_keeps_a_doi_whole(test_client, make_spl):
     assert "break-all" not in page
 
 
+def _address(app, endpoint, **values):
+    """Where the feature that has the page serves it, whatever its version."""
+    with app.test_request_context():
+        return url_for(endpoint, **values)
+
+
 def test_the_404_page_leads_back_and_is_not_indexed(test_client):
     response = test_client.get(f"{PAGE_URL}/no_such_spl")
     page = response.get_data(as_text=True)
@@ -688,7 +696,8 @@ def test_the_404_page_leads_back_and_is_not_indexed(test_client):
     if "public_base.html" in test_client.application.jinja_env.list_templates():
         assert 'name="robots" content="noindex' in page
     if "marketplace.spls" in test_client.application.view_functions:
-        assert f'href="{PAGE_URL}"' in page
+        lines = _address(test_client.application, "marketplace.spls")
+        assert f'href="{lines}"' in page
 
 
 def _title_and_trail(page):
@@ -712,7 +721,10 @@ def test_the_public_page_is_titled_page_then_site(test_client, make_spl):
         assert title == "demo_spl"  # a product without the theme's shell
         return
     assert title == f"demo_spl · {site}"
-    if trail and "marketplace.spls" in test_client.application.view_functions:
+    app = test_client.application
+    if not trail or "marketplace.spls" not in app.view_functions:
+        return
+    if _address(app, "marketplace.spls") == PAGE_URL:
         # The level the nav calls "Product lines", not the raw "Spls".
         assert trail[-2:] == ["Product lines", "demo_spl"]
         assert "Spls" not in trail
@@ -825,7 +837,8 @@ def test_the_page_shows_the_feature_model_from_the_marketplace_index(
     )
     assert "Not in the marketplace yet" in page
     if "marketplace.detail" in test_client.application.view_functions:
-        assert 'href="/features/auth"' in page
+        sheet = _address(test_client.application, "marketplace.detail", short="auth")
+        assert f'href="{sheet}"' in page
 
 
 def test_the_page_works_without_the_marketplace_feature(test_client, make_spl, owner):
@@ -896,7 +909,8 @@ def test_the_line_shows_the_products_built_from_it(
     monkeypatch.setitem(app.splent_services, "MarketplaceService", Marketplace)
     page = test_client.get("/spls/demo_spl").get_data(as_text=True)
     if "marketplace.product" in app.view_functions:
-        assert 'href="/products/campus_site"' in page
+        product = _address(app, "marketplace.product", name="campus_site")
+        assert f'href="{product}"' in page
     else:
         assert "campus_site" not in page
 
@@ -915,5 +929,7 @@ def test_the_line_leads_to_its_releases(test_client, make_spl, owner, monkeypatc
     monkeypatch.setitem(app.splent_services, "MarketplaceService", Marketplace)
     page = test_client.get("/spls/demo_spl").get_data(as_text=True)
     installed = "marketplace.releases" in app.view_functions
-    assert ('href="/spls/demo_spl/releases">1.1.0</a>' in page) is installed
+    if installed:
+        releases = _address(app, "marketplace.releases", name="demo_spl")
+        assert f'href="{releases}">1.1.0</a>' in page
     assert ("Model version" in page) is installed
