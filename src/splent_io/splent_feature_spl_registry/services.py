@@ -431,6 +431,9 @@ class SplRegistryService(BaseService):
             self._authorise(spl, user)
             settled = self._existing_outcome(spl, payload)
             if settled is not None:
+                # What the line says of itself is not in the model, so a new
+                # text needs neither a new model nor another DOI.
+                self._update_description(spl, description)
                 return settled, None
             self._refuse_while_in_flight(spl)
 

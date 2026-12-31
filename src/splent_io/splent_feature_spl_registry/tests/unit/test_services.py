@@ -859,6 +859,26 @@ def test_republishing_identical_bytes_returns_the_first_doi(service):
     service.releases.create.assert_not_called()
 
 
+def test_a_line_is_described_again_without_another_doi(service):
+    """The text only changed along with the model, so correcting it cost a
+    DOI."""
+    spl = fake_spl()
+    service.repository.get_by_name.return_value = spl
+    service.releases.get_by_content.return_value = fake_release(
+        state=RELEASE_PUBLISHED, doi="10.5072/zenodo.1"
+    )
+
+    result = service.publish_release(
+        "demo_spl", upload(), user(), description="A better text"
+    )
+
+    assert result["doi"] == "10.5072/zenodo.1"
+    service.repository.update.assert_called_once_with(
+        spl.id, description="A better text"
+    )
+    service.releases.create.assert_not_called()
+
+
 def test_identical_bytes_already_in_flight_are_refused(service):
     service.repository.get_by_name.return_value = fake_spl()
     service.releases.get_by_content.return_value = fake_release(state=RELEASE_RESERVED)
